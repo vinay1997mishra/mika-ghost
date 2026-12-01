@@ -1,0 +1,13 @@
+name = "mika-ghost-bridge"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# R2 bucket for the command queue + results (created 2026-12-02).
+# The account token has R2 + Workers access (KV is not available on it),
+# so the bridge stores its small JSON records in R2 instead of KV.
+[[r2_buckets]]
+binding = "MIKA_R2"
+bucket_name = "mika-bridge"
+
+# Secret: set with `wrangler secret put WORKER_KEY`
+# (Ghost and the phone app both use this same key.)

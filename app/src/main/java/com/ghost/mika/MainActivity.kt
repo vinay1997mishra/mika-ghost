@@ -1,0 +1,118 @@
+package com.ghost.mika
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
+import android.text.TextUtils
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import java.util.UUID
+
+/**
+ * Mika setup screen. One-time setup:
+ *  1. Enable Mika in Accessibility settings.
+ *  2. Paste the Worker URL + Key that Ghost gives you.
+ *  3. Start the bridge. Ghost can then drive this phone's apps.
+ */
+class MainActivity : AppCompatActivity() {
+
+    companion object {
+        const val PREFS = "mika"
+        const val KEY_DEVICE_ID = "device_id"
+        const val KEY_WORKER_URL = "worker_url"
+        const val KEY_KEY = "key"
+        const val KEY_BRIDGE_ON = "bridge_on"
+    }
+
+    private lateinit var statusView: TextView
+    private lateinit var deviceIdView: TextView
+    private lateinit var workerUrlInput: EditText
+    private lateinit var keyInput: EditText
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        statusView = findViewById(R.id.status)
+        deviceIdView = findViewById(R.id.deviceId)
+        workerUrlInput = findViewById(R.id.workerUrl)
+        keyInput = findViewById(R.id.key)
+
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        var deviceId = prefs.getString(KEY_DEVICE_ID, null)
+        if (deviceId.isNullOrEmpty()) {
+            deviceId = UUID.randomUUID().toString()
+            prefs.edit().putString(KEY_DEVICE_ID, deviceId).apply()
+        }
+        deviceIdView.text = "Device ID: $deviceId"
+        workerUrlInput.setText(prefs.getString(KEY_WORKER_URL, ""))
+        keyInput.setText(prefs.getString(KEY_KEY, ""))
+
+        findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            Toast.makeText(this, "Accessibility me Mika ko ON karo", Toast.LENGTH_LONG).show()
+        }
+        findViewById<Button>(R.id.btnCopyId).setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(
+                android.content.ClipData.newPlainText("device id", deviceId)
+            )
+            Toast.makeText(this, "Device ID copy ho gaya", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<Button>(R.id.btnSave).setOnClickListener {
+            prefs.edit()
+                .putString(KEY_WORKER_URL, workerUrlInput.text.toString().trim())
+                .putString(KEY_KEY, keyInput.text.toString().trim())
+                .apply()
+            Toast.makeText(this, "Save ho gaya", Toast.LENGTH_SHORT).show()
+            refreshStatus()
+        }
+        findViewById<Button>(R.id.btnStart).setOnClickListener {
+            val url = workerUrlInput.text.toString().trim()
+            val key = keyInput.text.toString().trim()
+            if (url.isEmpty() || key.isEmpty()) {
+                Toast.makeText(this, "Pehle Worker URL aur Key bharo", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            prefs.edit()
+                .putString(KEY_WORKER_URL, url)
+                .putString(KEY_KEY, key)
+                .putBoolean(KEY_BRIDGE_ON, true)
+                .apply()
+            BridgeService.start(this)
+            Toast.makeText(this, "Bridge on — Ghost ab phone chala sakta hai", Toast.LENGTH_LONG).show()
+            refreshStatus()
+        }
+        findViewById<Button>(R.id.btnStop).setOnClickListener {
+            prefs.edit().putBoolean(KEY_BRIDGE_ON, false).apply()
+            BridgeService.stop(this)
+            Toast.makeText(this, "Bridge band", Toast.LENGTH_SHORT).show()
+            refreshStatus()
+        }
+        refreshStatus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshStatus()
+    }
+
+    private fun refreshStatus() {
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val a11yOn = MikaAccessibilityService.instance != null
+        val bridgeOn = prefs.getBoolean(KEY_BRIDGE_ON, false)
+        val urlSet = !TextUtils.isEmpty(prefs.getString(KEY_WORKER_URL, ""))
+        val keySet = !TextUtils.isEmpty(prefs.getString(KEY_KEY, ""))
+        statusView.text = buildString {
+            append("Accessibility: ").append(if (a11yOn) "ON" else "OFF").append('\n')
+            append("Bridge: ").append(if (bridgeOn) "ON" else "OFF").append('\n')
+            append("Worker URL: ").append(if (urlSet) "set hai" else "nahi bhara").append('\n')
+            append("Key: ").append(if (keySet) "set hai" else "nahi bhara").append('\n')
+            append("App: ").append(MikaAccessibilityService.currentPackage.ifEmpty { "-" })
+        }
+    }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mika</string>
+    <string name="accessibility_desc">Mika ko screen padhne aur button dabane ki permission deta hai, taaki Ghost tumhare liye apps chala sake. Tum kabhi bhi yahan se OFF kar sakte ho.</string>
+</resources>

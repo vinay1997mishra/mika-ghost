@@ -1,0 +1,229 @@
+package com.ghost.mika
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Mika accessibility service — the "hands and eyes" on the MAIN screen.
+ * Works on Android 10+ (minSdk 29). No virtual display, no background
+ * screen: it drives the phone exactly like a person tapping the screen.
+ * Ghost (the brain) sends commands through the BridgeService; this service
+ * only executes them and reads the screen back.
+ */
+class MikaAccessibilityService : AccessibilityService() {
+
+    companion object {
+        @Volatile
+        var instance: MikaAccessibilityService? = null
+            private set
+
+        @Volatile
+        var currentPackage: String = ""
+            private set
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        instance = null
+        return super.onUnbind(intent)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString() ?: return
+        if (pkg.isNotEmpty()) currentPackage = pkg
+    }
+
+    override fun onInterrupt() {}
+
+    // ---- Screen reading ----
+
+    /** Compact text dump of the current screen, safe to send to Ghost. */
+    fun screenDump(): String {
+        val root = rootInActiveWindow ?: return "(no window)"
+        val sb = StringBuilder()
+        sb.append("package=").append(currentPackage).append("\n")
+        var count = 0
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || count >= 300 || sb.length > 9000) return
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val cls = (node.className?.toString() ?: "").substringAfterLast('.')
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val flags = buildString {
+                if (node.isClickable) append('C')
+                if (node.isEditable) append('E')
+                if (node.isScrollable) append('S')
+                if (node.isCheckable) append('K')
+                if (node.isFocused) append('F')
+            }
+            if (text.isNotEmpty() || desc.isNotEmpty() || flags.isNotEmpty()) {
+                count++
+                sb.append("  ".repeat(depth.coerceAtMost(6)))
+                    .append('[').append(cls).append("] ")
+                if (text.isNotEmpty()) sb.append('"').append(text.take(120)).append("\" ")
+                if (desc.isNotEmpty()) sb.append('(').append(desc.take(80)).append(") ")
+                sb.append('@').append(rect.left).append(',').append(rect.top)
+                    .append(' ').append(rect.width()).append('x').append(rect.height())
+                if (flags.isNotEmpty()) sb.append(' ').append(flags)
+                sb.append('\n')
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        walk(root, 0)
+        return sb.toString()
+    }
+
+    // ---- Actions ----
+
+    private fun tapAt(x: Float, y: Float, timeoutMs: Long = 3000): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 80)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val latch = CountDownLatch(1)
+        var ok = false
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                ok = true; latch.countDown()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                latch.countDown()
+            }
+        }, null)
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        return ok
+    }
+
+    private fun findNode(root: AccessibilityNodeInfo?, pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (root == null) return null
+        if (pred(root)) return root
+        for (i in 0 until root.childCount) {
+            val found = findNode(root.getChild(i), pred)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun centerOf(node: AccessibilityNodeInfo): Pair<Float, Float> {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        return (r.centerX().toFloat()) to (r.centerY().toFloat())
+    }
+
+    fun tapText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val needle = text.lowercase()
+        val node = findNode(root) { n ->
+            val t = n.text?.toString()?.lowercase().orEmpty()
+            val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+            (t.contains(needle) || d.contains(needle)) && n.isClickable
+        } ?: findNode(root) { n ->
+            val t = n.text?.toString()?.lowercase().orEmpty()
+            val d = n.contentDescription?.toString()?.lowercase().orEmpty()
+            t.contains(needle) || d.contains(needle)
+        } ?: return false
+        val (x, y) = centerOf(node)
+        return tapAt(x, y)
+    }
+
+    fun typeText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = findNode(root) { it.isEditable && it.isFocused }
+            ?: findNode(root) { it.isEditable }
+            ?: return false
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text
+            )
+        }
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    fun swipeUp(): Boolean = swipe(0.5f, 0.8f, 0.5f, 0.25f)
+    fun swipeDown(): Boolean = swipe(0.5f, 0.25f, 0.5f, 0.8f)
+
+    private fun swipe(x1f: Float, y1f: Float, x2f: Float, y2f: Float): Boolean {
+        val dm = resources.displayMetrics
+        val x1 = dm.widthPixels * x1f
+        val y1 = dm.heightPixels * y1f
+        val x2 = dm.widthPixels * x2f
+        val y2 = dm.heightPixels * y2f
+        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 350)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val latch = CountDownLatch(1)
+        var ok = false
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                ok = true; latch.countDown()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                latch.countDown()
+            }
+        }, null)
+        latch.await(3000, TimeUnit.MILLISECONDS)
+        return ok
+    }
+
+    fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    fun openApp(packageName: String): Boolean {
+        return try {
+            val intent = packageManager.getLaunchIntentForPackage(packageName)
+                ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // ---- Command execution (called by BridgeService) ----
+
+    /**
+     * Execute one Ghost command. Returns a short human-readable result.
+     * Command JSON: {"action":"tap_text","text":"..."} etc.
+     */
+    fun execute(action: String, text: String?, x: Int?, y: Int?, pkg: String?, ms: Long?): String {
+        return when (action) {
+            "tap" -> if (x != null && y != null) {
+                if (tapAt(x.toFloat(), y.toFloat())) "tapped $x,$y" else "tap failed"
+            } else "tap needs x,y"
+            "tap_text" -> if (!text.isNullOrEmpty()) {
+                if (tapText(text)) "tapped \"$text\"" else "no clickable \"$text\" found"
+            } else "tap_text needs text"
+            "type" -> if (text != null) {
+                if (typeText(text)) "typed \"$text\"" else "no editable field found"
+            } else "type needs text"
+            "scroll_down" -> if (swipeUp()) "scrolled down" else "scroll failed"
+            "scroll_up" -> if (swipeDown()) "scrolled up" else "scroll failed"
+            "back" -> if (goBack()) "back" else "back failed"
+            "home" -> if (goHome()) "home" else "home failed"
+            "open_app" -> if (!pkg.isNullOrEmpty()) {
+                if (openApp(pkg)) "opened $pkg" else "cannot open $pkg"
+            } else "open_app needs package"
+            "wait" -> {
+                Thread.sleep(ms ?: 1000L)
+                "waited ${ms ?: 1000}ms"
+            }
+            "screen" -> "screen captured"
+            else -> "unknown action: $action"
+        }
+    }
+}
