@@ -6,10 +6,9 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
-import android.widget.ListView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -102,7 +101,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Show all launchable installed apps; tap one to open it. */
     private fun loadAppList() {
-        val listView = findViewById<ListView>(R.id.appList)
+        val container = findViewById<LinearLayout>(R.id.appList)
+        container.removeAllViews()
         val pm: PackageManager = packageManager
         val apps = try {
             pm.getInstalledApplications(PackageManager.GET_META_DATA)
@@ -111,17 +111,26 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             emptyList()
         }
-        val labels = apps.map { it.loadLabel(pm)?.toString() ?: it.packageName }
-        listView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        listView.setOnItemClickListener { _, _, position, _ ->
-            val app = apps[position]
-            val intent = pm.getLaunchIntentForPackage(app.packageName)
-            if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-            } else {
-                Toast.makeText(this, "Ye app khul nahi raha", Toast.LENGTH_SHORT).show()
+        if (apps.isEmpty()) {
+            val tv = TextView(this)
+            tv.text = "Koi app nahi mila"
+            container.addView(tv)
+            return
+        }
+        for (app in apps) {
+            val label = app.loadLabel(pm)?.toString() ?: app.packageName
+            val btn = Button(this)
+            btn.text = label
+            btn.setOnClickListener {
+                val intent = pm.getLaunchIntentForPackage(app.packageName)
+                if (intent != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                } else {
+                    Toast.makeText(this, "Ye app khul nahi raha", Toast.LENGTH_SHORT).show()
+                }
             }
+            container.addView(btn)
         }
     }
 

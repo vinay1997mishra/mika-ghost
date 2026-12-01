@@ -111,12 +111,14 @@
             android:text="Apps — jis par tap karoge, wo khul jayega"
             android:textStyle="bold" />
 
-        <ListView
+        <LinearLayout
             android:id="@+id/appList"
             android:layout_width="match_parent"
-            android:layout_height="320dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:background="#EEEEEE" />
+            android:background="#EEEEEE"
+            android:orientation="vertical"
+            android:padding="8dp" />
 
         <TextView
             android:layout_width="wrap_content"
