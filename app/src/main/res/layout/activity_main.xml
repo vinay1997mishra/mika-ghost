@@ -107,6 +107,20 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:text="Apps — jis par tap karoge, wo khul jayega"
+            android:textStyle="bold" />
+
+        <ListView
+            android:id="@+id/appList"
+            android:layout_width="match_parent"
+            android:layout_height="320dp"
+            android:layout_marginTop="6dp"
+            android:background="#EEEEEE" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:text="Note: Bridge band karte hi Ghost phone ko nahi chala payega. Accessibility OFF karne se bhi control band ho jata hai."
             android:textSize="13sp" />
