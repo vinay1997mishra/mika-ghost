@@ -49,11 +49,12 @@ class MikaAccessibilityService : AccessibilityService() {
 
     // ---- Screen reading ----
 
-    /** Compact text dump of the current screen, safe to send to Ghost. */
-    fun screenDump(): String {
-        // rootInActiveWindow can go stale when apps switch (it kept returning
-        // the old Chrome window after Saaky opened). Use getWindows() and pick
-        // the window that belongs to the foreground package.
+    /**
+     * The root of the FOREGROUND app's window. rootInActiveWindow goes stale
+     * when apps switch (it kept returning the old Chrome window after Saaky
+     * opened), so pick the window that belongs to the foreground package.
+     */
+    private fun currentRoot(): AccessibilityNodeInfo? {
         var root: AccessibilityNodeInfo? = null
         try {
             val wins = windows
@@ -72,6 +73,12 @@ class MikaAccessibilityService : AccessibilityService() {
             // fall through to rootInActiveWindow
         }
         if (root == null) root = rootInActiveWindow
+        return root
+    }
+
+    /** Compact text dump of the current screen, safe to send to Ghost. */
+    fun screenDump(): String {
+        val root = currentRoot()
         if (root == null) return "(no window)"
         val sb = StringBuilder()
         sb.append("package=").append(currentPackage).append("\n")
@@ -146,7 +153,7 @@ class MikaAccessibilityService : AccessibilityService() {
     }
 
     fun tapText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = currentRoot() ?: return false
         val needle = text.lowercase()
         val node = findNode(root) { n ->
             val t = n.text?.toString()?.lowercase().orEmpty()
@@ -162,7 +169,7 @@ class MikaAccessibilityService : AccessibilityService() {
     }
 
     fun typeText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = currentRoot() ?: return false
         val target = findNode(root) { it.isEditable && it.isFocused }
             ?: findNode(root) { it.isEditable }
             ?: return false
