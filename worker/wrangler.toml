@@ -1,13 +1,15 @@
 name = "mika-ghost-bridge"
 main = "src/index.js"
-compatibility_date = "2026-12-01"
+compatibility_date = "2024-01-01"
 
-# R2 bucket for the command queue + results (created 2026-12-02).
-# The account token has R2 + Workers access (KV is not available on it),
-# so the bridge stores its small JSON records in R2 instead of KV.
-[[r2_buckets]]
-binding = "MIKA_R2"
-bucket_name = "mika-bridge"
+# Free Workers KV namespace (mika-bridge) in the Tinnistarchat account.
+# One pending command slot per device + latest result + latest screen.
+# (R2 bucket management is not available on this account's token, so the
+# bridge uses KV instead of R2. The old mika-bridge R2 bucket in the
+# DarkVibeX account is unused and separate.)
+[[kv_namespaces]]
+binding = "MIKA_KV"
+id = "5a590a9894ba48429da062845007b79f"
 
 # Secret: set with `wrangler secret put WORKER_KEY`
 # (Ghost and the phone app both use this same key.)
