@@ -51,7 +51,28 @@ class MikaAccessibilityService : AccessibilityService() {
 
     /** Compact text dump of the current screen, safe to send to Ghost. */
     fun screenDump(): String {
-        val root = rootInActiveWindow ?: return "(no window)"
+        // rootInActiveWindow can go stale when apps switch (it kept returning
+        // the old Chrome window after Saaky opened). Use getWindows() and pick
+        // the window that belongs to the foreground package.
+        var root: AccessibilityNodeInfo? = null
+        try {
+            val wins = windows
+            if (wins != null) {
+                for (w in wins) {
+                    val r = w.root ?: continue
+                    if (r.packageName?.toString() == currentPackage) { root = r; break }
+                }
+                if (root == null) {
+                    for (w in wins) {
+                        if (w.isFocused) { root = w.root; break }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // fall through to rootInActiveWindow
+        }
+        if (root == null) root = rootInActiveWindow
+        if (root == null) return "(no window)"
         val sb = StringBuilder()
         sb.append("package=").append(currentPackage).append("\n")
         var count = 0
