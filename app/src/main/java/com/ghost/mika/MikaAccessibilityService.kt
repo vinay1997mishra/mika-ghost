@@ -80,9 +80,18 @@ class MikaAccessibilityService : AccessibilityService() {
     fun screenDump(): String {
         val root = currentRoot()
         if (root == null) return "(no window)"
+        val dm = resources.displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
         val sb = StringBuilder()
         sb.append("package=").append(currentPackage).append("\n")
         var count = 0
+        fun onScreen(r: Rect): Boolean {
+            // Node must overlap the visible screen. Saaky's ViewPager lays
+            // off-screen pages at negative x (e.g. -2160); those must not
+            // appear in the dump or tap targets would land off-screen.
+            return r.right > 0 && r.left < sw && r.bottom > 0 && r.top < sh
+        }
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || count >= 300 || sb.length > 9000) return
             val text = node.text?.toString()?.trim().orEmpty()
@@ -97,7 +106,7 @@ class MikaAccessibilityService : AccessibilityService() {
                 if (node.isCheckable) append('K')
                 if (node.isFocused) append('F')
             }
-            if (text.isNotEmpty() || desc.isNotEmpty() || flags.isNotEmpty()) {
+            if (onScreen(rect) && (text.isNotEmpty() || desc.isNotEmpty() || flags.isNotEmpty())) {
                 count++
                 sb.append("  ".repeat(depth.coerceAtMost(6)))
                     .append('[').append(cls).append("] ")
@@ -155,14 +164,22 @@ class MikaAccessibilityService : AccessibilityService() {
     fun tapText(text: String): Boolean {
         val root = currentRoot() ?: return false
         val needle = text.lowercase()
+        val dm = resources.displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
+        fun onScreen(n: AccessibilityNodeInfo): Boolean {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            return r.right > 0 && r.left < sw && r.bottom > 0 && r.top < sh
+        }
         val node = findNode(root) { n ->
             val t = n.text?.toString()?.lowercase().orEmpty()
             val d = n.contentDescription?.toString()?.lowercase().orEmpty()
-            (t.contains(needle) || d.contains(needle)) && n.isClickable
+            (t.contains(needle) || d.contains(needle)) && n.isClickable && onScreen(n)
         } ?: findNode(root) { n ->
             val t = n.text?.toString()?.lowercase().orEmpty()
             val d = n.contentDescription?.toString()?.lowercase().orEmpty()
-            t.contains(needle) || d.contains(needle)
+            (t.contains(needle) || d.contains(needle)) && onScreen(n)
         } ?: return false
         val (x, y) = centerOf(node)
         return tapAt(x, y)
