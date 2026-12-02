@@ -257,16 +257,24 @@ object AutoAudit {
             val tried = mutableSetOf<String>()
             // All scroll positions of this screen seen so far.
             val seenHashes = mutableSetOf(firstHash)
+            // Counts for this page's summary (unique across scroll positions).
+            val pageButtons = mutableSetOf<String>()
+            val pageSettings = mutableSetOf<String>()
+            val pageDetails = mutableSetOf<String>()
 
             var scrolls = 0
             while (running && steps < maxSteps && scrolls <= MAX_SCROLLS_PER_SCREEN) {
                 val items = clickables(svc)
-                for (c in items) report.append("  - ${c.text} [${c.place}]\n")
+                for (c in items) {
+                    report.append("  - ${c.text} [${c.place}]\n")
+                    pageButtons.add(c.text.lowercase())
+                }
                 // Every setting on this screen, with its real ON/OFF state —
                 // so the report shows 100% of the settings, not just buttons.
                 val settings = settingsItems(svc)
                 for (s in settings) {
                     report.append("  [setting] ${s.text}: ${if (s.checked) "ON" else "OFF"}\n")
+                    pageSettings.add(s.text.lowercase())
                 }
                 // Small details: every other visible text on this screen
                 // (prices, counts, labels, descriptions) — even the smallest
@@ -281,7 +289,10 @@ object AutoAudit {
                 val known = items.map { it.text.lowercase() }.toSet() +
                     settings.map { it.text.lowercase() }.toSet()
                 val smallDetails = allText.filter { it.lowercase() !in known }
-                for (d in smallDetails.take(50)) report.append("  [detail] $d\n")
+                for (d in smallDetails.take(50)) {
+                    report.append("  [detail] $d\n")
+                    pageDetails.add(d.lowercase())
+                }
                 var tappedAny = false
                 for (c in items) {
                     if (!running || steps >= maxSteps) break
@@ -363,6 +374,10 @@ object AutoAudit {
                 if (scrolledHash !in visited) visited.add(scrolledHash)
                 if (!tappedAny && clickables(svc).all { it.text.lowercase() in tried }) break
             }
+            // Page summary: what is in this page, how many buttons, how much
+            // of what — so the report shows the count for every page.
+            val totalItems = pageButtons.size + pageSettings.size + pageDetails.size
+            report.append("    [page summary: ${pageButtons.size} buttons, ${pageSettings.size} settings, ${pageDetails.size} details — total $totalItems items]\n")
         }
 
         explore(0)
