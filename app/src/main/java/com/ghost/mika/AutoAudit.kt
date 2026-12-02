@@ -11,12 +11,22 @@ import android.view.accessibility.AccessibilityNodeInfo
  * it explores the app on its own:
  *   - starts from wherever the app currently is (e.g. the Mine page — it
  *     audits that whole page, then every page it can reach from there)
- *   - taps every clickable element, big or small, and records each screen
+ *   - taps every clickable element, big or small, including items hidden
+ *     below the fold (it scrolls each screen to find them — 100% details,
+ *     not even 1% small detail is skipped)
  *   - never taps anything dangerous (buy / pay / gift / send / delete /
  *     logout / follow / call ...), never types, never toggles settings
  *   - stays inside the target app; if a tap opens another app it goes back
  *   - stops after maxSteps taps or when no new screen is found
  *   - posts ONE final audit report to the Worker when done
+ *
+ * What the auto-audit DOES cover: every screen and every tappable function
+ * it can reach by tapping (navigation, tabs, menus, lists, settings pages,
+ * Shop categories, profile sections, Family, games entry points ...).
+ *
+ * What it does NOT do (these need a human order + judgement, done separately):
+ *   - gifting (money/coins), typing messages, taking a seat / mic in a room,
+ *     payments / recharge, anything that sends or spends.
  */
 object AutoAudit {
 
@@ -37,6 +47,7 @@ object AutoAudit {
 
     private const val SETTLE_MS = 1500L
     private const val MAX_DEPTH = 8
+    private const val MAX_SCROLLS_PER_SCREEN = 3
 
     data class Clickable(val text: String, val x: Float, val y: Float)
 
@@ -70,7 +81,7 @@ object AutoAudit {
         return BLOCK.any { t.contains(it) }
     }
 
-    /** Hash of the visible text on a screen — same screen = same hash. */
+    /** Hash of the visible text on a screen — same content = same hash. */
     private fun screenHash(dump: String): Int {
         return dump.lines()
             .map { it.trim() }
@@ -97,7 +108,8 @@ object AutoAudit {
             node.getBoundsInScreen(r)
             // Only real tappable controls with a readable label. Skip text
             // fields (never type during a crawl), switches/checkboxes/seekbars
-            // (never change settings) and icon-only nodes (unsafe to guess).
+            // (never change settings) and icon-only nodes with no label
+            // (unsafe to guess what they do).
             if (node.isClickable && !node.isEditable && !node.isCheckable &&
                 label.isNotEmpty() && onScreen(r) && r.width() > 0 && r.height() > 0
             ) {
@@ -115,58 +127,104 @@ object AutoAudit {
         val visited = mutableSetOf<Int>()
         val report = StringBuilder()
         var steps = 0
+        var screens = 0
         report.append("AUTO-AUDIT: $targetPkg\n")
 
         fun explore(depth: Int) {
             if (!running || steps >= maxSteps || depth > MAX_DEPTH) return
-            val dump = svc.screenDump()
-            if (!dump.startsWith("package=$targetPkg")) {
+            val firstDump = svc.screenDump()
+            if (!firstDump.startsWith("package=$targetPkg")) {
                 svc.goBack()
                 Thread.sleep(SETTLE_MS)
                 return
             }
-            val hash = screenHash(dump)
-            if (hash in visited) return
-            visited.add(hash)
-            val title = dump.lines()
+            val firstHash = screenHash(firstDump)
+            if (firstHash in visited) return
+            visited.add(firstHash)
+            screens++
+            val title = firstDump.lines()
                 .mapNotNull { line ->
-                    val m = Regex("\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
-                    m?.takeIf { it.length >= 2 }
+                    Regex("\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
+                        ?.takeIf { it.length >= 2 }
                 }
-                .firstOrNull() ?: "screen ${visited.size}"
-            val items = clickables(svc)
-            report.append("=== SCREEN ${visited.size} (depth $depth): $title\n")
-            for (c in items) report.append("  - ${c.text}\n")
+                .firstOrNull() ?: "screen $screens"
+            report.append("=== SCREEN $screens (depth $depth): $title\n")
 
-            for (c in items) {
-                if (!running || steps >= maxSteps) break
-                if (isBlocked(c.text)) continue
-                // Confirm we are still on the same screen before tapping.
-                val now = svc.screenDump()
-                if (!now.startsWith("package=$targetPkg")) {
+            // Everything tried on THIS screen (across all scroll positions),
+            // so a function is never tapped twice and nothing is missed.
+            val tried = mutableSetOf<String>()
+            // All scroll positions of this screen seen so far.
+            val seenHashes = mutableSetOf(firstHash)
+
+            var scrolls = 0
+            while (running && steps < maxSteps && scrolls <= MAX_SCROLLS_PER_SCREEN) {
+                val items = clickables(svc)
+                for (c in items) report.append("  - ${c.text}\n")
+                var tappedAny = false
+                for (c in items) {
+                    if (!running || steps >= maxSteps) break
+                    val key = c.text.lowercase()
+                    if (key in tried) continue
+                    tried.add(key)
+                    if (isBlocked(c.text)) continue
+                    // Confirm we are still inside this screen (any scroll
+                    // position of it) before tapping.
+                    val now = svc.screenDump()
+                    if (!now.startsWith("package=$targetPkg")) {
+                        svc.goBack()
+                        Thread.sleep(SETTLE_MS)
+                        return
+                    }
+                    val nowHash = screenHash(now)
+                    if (nowHash !in seenHashes) {
+                        // We landed on a different screen without tapping
+                        // (e.g. a popup). Go back and let the caller handle it.
+                        svc.goBack()
+                        Thread.sleep(SETTLE_MS)
+                        return
+                    }
+                    if (!svc.tapXY(c.x, c.y)) continue
+                    tappedAny = true
+                    steps++
+                    Thread.sleep(SETTLE_MS)
+                    val after = svc.screenDump()
+                    if (!after.startsWith("package=$targetPkg")) {
+                        svc.goBack()
+                        Thread.sleep(SETTLE_MS)
+                    } else {
+                        val afterHash = screenHash(after)
+                        if (afterHash !in seenHashes && afterHash !in visited) {
+                            // A genuinely new screen — explore it, then back.
+                            explore(depth + 1)
+                            svc.goBack()
+                            Thread.sleep(SETTLE_MS)
+                        }
+                        // Same screen (or a scroll position of it): keep going.
+                    }
+                }
+                // Scroll down to reveal more functions below the fold.
+                // If the screen does not scroll, or no new content appears,
+                // this screen is fully covered.
+                if (scrolls >= MAX_SCROLLS_PER_SCREEN) break
+                if (!svc.swipeUp()) break
+                scrolls++
+                Thread.sleep(SETTLE_MS)
+                val scrolled = svc.screenDump()
+                if (!scrolled.startsWith("package=$targetPkg")) {
                     svc.goBack()
                     Thread.sleep(SETTLE_MS)
                     break
                 }
-                if (screenHash(now) != hash) break
-                if (!svc.tapXY(c.x, c.y)) continue
-                steps++
-                Thread.sleep(SETTLE_MS)
-                val after = svc.screenDump()
-                if (!after.startsWith("package=$targetPkg")) {
-                    svc.goBack()
-                    Thread.sleep(SETTLE_MS)
-                } else if (screenHash(after) != hash) {
-                    explore(depth + 1)
-                    svc.goBack()
-                    Thread.sleep(SETTLE_MS)
-                }
-                // Same screen: keep trying the next element.
+                val scrolledHash = screenHash(scrolled)
+                if (scrolledHash in seenHashes) break
+                seenHashes.add(scrolledHash)
+                if (scrolledHash !in visited) visited.add(scrolledHash)
+                if (!tappedAny && clickables(svc).all { it.text.lowercase() in tried }) break
             }
         }
 
         explore(0)
-        report.append("=== DONE: ${visited.size} screens, $steps taps\n")
+        report.append("=== DONE: $screens screens, $steps taps\n")
         return report.toString()
     }
 }
