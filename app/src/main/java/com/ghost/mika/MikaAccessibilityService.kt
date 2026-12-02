@@ -127,6 +127,47 @@ class MikaAccessibilityService : AccessibilityService() {
 
     // ---- Actions ----
 
+    /** Long-press at a point (used to open a message's delete menu). */
+    fun longPressAt(x: Float, y: Float, timeoutMs: Long = 3000): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 600)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val latch = CountDownLatch(1)
+        var ok = false
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                ok = true; latch.countDown()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                latch.countDown()
+            }
+        }, null)
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        return ok
+    }
+
+    /**
+     * Delete a message by its text: long-press it, tap Delete in the menu,
+     * confirm if a dialog appears. Used ONLY to remove the audit's own test
+     * message, so the room is exactly as it was before.
+     */
+    fun deleteText(text: String): Boolean {
+        val root = currentRoot() ?: return false
+        val node = findNode(root) { n ->
+            n.text?.toString()?.contains(text) == true
+        } ?: return false
+        val (x, y) = centerOf(node)
+        if (!longPressAt(x, y)) return false
+        Thread.sleep(1200)
+        if (tapText("Delete") || tapText("delete")) {
+            Thread.sleep(1200)
+            // Confirm dialog, if one appears.
+            tapText("Confirm") || tapText("Yes") || tapText("OK")
+            return true
+        }
+        return false
+    }
+
     private fun tapAt(x: Float, y: Float, timeoutMs: Long = 3000): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 80)

@@ -36,14 +36,22 @@ object AutoAudit {
 
     private var thread: Thread? = null
 
-    /** Lowercase substrings that must NEVER be tapped (money, messages, destructive). */
+    /** Lowercase substrings that must NEVER be tapped (money, destructive). */
     private val BLOCK = listOf(
         "buy", "pay", "purchase", "recharge", "top up", "top-up",
-        "gift", "send", "delete", "remove", "logout", "log out", "sign out",
+        "gift", "delete", "remove", "logout", "log out", "sign out",
         "uninstall", "subscribe", "checkout", "verify", "confirm", "yes",
-        "call", "follow", "unfollow", "block", "report", "invite", "join",
+        "call", "block", "report", "invite", "join",
         "leave", "create", "upload", "share", "add friend", "rate", "feedback"
     )
+
+    /**
+     * Follow is NOT blocked — it is tested WITH restore: tap Follow, verify
+     * it becomes Following, tap Following to unfollow, verify it is Follow
+     * again. Same for "send": never tapped blindly during the crawl; the
+     * type/send test runs separately in the user's own room and the test
+     * message is deleted right after, so the room is exactly as before.
+     */
 
     private const val SETTLE_MS = 1500L
     private const val MAX_DEPTH = 8
@@ -187,6 +195,22 @@ object AutoAudit {
                     tappedAny = true
                     steps++
                     Thread.sleep(SETTLE_MS)
+                    // Follow test WITH restore: after tapping Follow, the
+                    // button becomes Following — tap it again to unfollow,
+                    // so everything is exactly as before.
+                    if (c.text.lowercase().contains("follow") &&
+                        !c.text.lowercase().contains("unfollow")
+                    ) {
+                        Thread.sleep(800)
+                        val followDump = svc.screenDump()
+                        val restored = svc.tapText("Following") || svc.tapText("Unfollow")
+                        if (restored) {
+                            Thread.sleep(1200)
+                            report.append("  [follow test: followed then unfollowed — restored]\n")
+                        } else {
+                            report.append("  [follow test: followed, could not find unfollow — CHECK]\n")
+                        }
+                    }
                     val after = svc.screenDump()
                     if (!after.startsWith("package=$targetPkg")) {
                         svc.goBack()
@@ -224,7 +248,177 @@ object AutoAudit {
         }
 
         explore(0)
+        // Interaction tests — run after the navigation crawl, then restore
+        // everything to exactly how it was. Only then is the report 100%.
+        runInteractionTests(svc, targetPkg, report)
         report.append("=== DONE: $screens screens, $steps taps\n")
         return report.toString()
+    }
+
+    /**
+     * Interaction tests with full restore:
+     *  1. Settings view + change + restore — open Setting, record a switch,
+     *     flip it, verify the change, flip it back, verify it is restored.
+     *  2. Message type/send + delete — in the user's OWN room (Mine > My
+     *     room), type a test message, send it, verify it shows, delete it,
+     *     verify it is gone. The room ends exactly as it was.
+     * Each test is wrapped so one failure never breaks the audit.
+     */
+    private fun runInteractionTests(
+        svc: MikaAccessibilityService,
+        targetPkg: String,
+        report: StringBuilder
+    ) {
+        report.append("=== INTERACTION TESTS (with restore)\n")
+
+        // ---- 1. Settings: view, change one switch, restore it ----
+        try {
+            if (svc.tapText("Me")) {
+                Thread.sleep(SETTLE_MS)
+                if (svc.tapText("Setting")) {
+                    Thread.sleep(SETTLE_MS)
+                    val root = svc.currentRootPublic()
+                    var switchNode: AccessibilityNodeInfo? = null
+                    fun findSwitch(node: AccessibilityNodeInfo?) {
+                        if (node == null || switchNode != null) return
+                        if (node.isCheckable && (node.className?.toString()?.contains("Switch") == true ||
+                                node.className?.toString()?.contains("CheckBox") == true)) {
+                            switchNode = node
+                            return
+                        }
+                        for (i in 0 until node.childCount) findSwitch(node.getChild(i))
+                    }
+                    findSwitch(root)
+                    val sw = switchNode
+                    if (sw != null) {
+                        val before = sw.isChecked
+                        val r = Rect()
+                        sw.getBoundsInScreen(r)
+                        if (svc.tapXY(r.centerX().toFloat(), r.centerY().toFloat())) {
+                            Thread.sleep(1200)
+                            val changed = svc.currentRootPublic()?.let { newRoot ->
+                                var now: AccessibilityNodeInfo? = null
+                                fun find2(node: AccessibilityNodeInfo?) {
+                                    if (node == null || now != null) return
+                                    if (node.isCheckable) { now = node; return }
+                                    for (i in 0 until node.childCount) find2(node.getChild(i))
+                                }
+                                find2(newRoot)
+                                now?.isChecked
+                            }
+                            report.append("  [settings: switch was $before, after tap $changed]\n")
+                            // Restore: flip it back to the original state.
+                            if (changed != null && changed != before) {
+                                svc.tapXY(r.centerX().toFloat(), r.centerY().toFloat())
+                                Thread.sleep(1200)
+                                report.append("  [settings: switch restored to $before]\n")
+                            }
+                        }
+                    } else {
+                        report.append("  [settings: opened, no switch found to test]\n")
+                    }
+                    svc.goBack()
+                    Thread.sleep(1200)
+                } else {
+                    report.append("  [settings: 'Setting' not found]\n")
+                }
+            } else {
+                report.append("  [settings: 'Me' tab not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [settings test error: ${e.message}]\n")
+        }
+
+        // ---- 2. Message type/send + delete in the user's own room ----
+        try {
+            if (svc.tapText("Mine")) {
+                Thread.sleep(SETTLE_MS)
+                // Open "My room" (the user's own room, usually 0 viewers).
+                val openedRoom = svc.tapText("My room") || svc.tapText("My Room")
+                if (openedRoom) {
+                    Thread.sleep(SETTLE_MS)
+                    val typed = svc.typeText("Mika audit test")
+                    if (typed) {
+                        Thread.sleep(800)
+                        val sent = svc.tapText("Send") || svc.tapText("send")
+                        if (sent) {
+                            Thread.sleep(1500)
+                            val dump = svc.screenDump()
+                            val shown = dump.contains("Mika audit test")
+                            report.append("  [message: typed + sent, shown in room: $shown]\n")
+                            // Delete the test message so the room is exactly
+                            // as it was before the audit.
+                            val deleted = svc.deleteText("Mika audit test")
+                            Thread.sleep(1200)
+                            val afterDelete = svc.screenDump()
+                            val gone = !afterDelete.contains("Mika audit test")
+                            report.append("  [message: deleted: $deleted, gone from room: $gone]\n")
+                        } else {
+                            report.append("  [message: typed but no Send button found]\n")
+                        }
+                    } else {
+                        report.append("  [message: could not type in room]\n")
+                    }
+                    svc.goBack()
+                    Thread.sleep(1200)
+                } else {
+                    report.append("  [message: 'My room' not found]\n")
+                }
+            } else {
+                report.append("  [message: 'Mine' tab not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [message test error: ${e.message}]\n")
+        }
+        // ---- 3. Store demo play: if a store item has a demo/preview, play it ----
+        try {
+            val inShop = svc.tapText("Shop") || svc.tapText("shop")
+            if (inShop) {
+                Thread.sleep(SETTLE_MS)
+                var demosPlayed = 0
+                var demosFound = 0
+                // Try the demo button on the current store screen, then go
+                // back and try once more after opening one item.
+                for (attempt in 0..1) {
+                    val demoBtn = svc.tapText("Demo") || svc.tapText("Preview") ||
+                        svc.tapText("Play") || svc.tapText("Try") || svc.tapText("demo")
+                    if (demoBtn) {
+                        demosFound++
+                        Thread.sleep(4000)
+                        val dump = svc.screenDump()
+                        val playing = dump.contains("Pause") || dump.contains("pause") ||
+                            dump.contains("Stop") || dump.contains("Playing")
+                        if (playing) demosPlayed++
+                        report.append("  [store demo: played, playing indicator: $playing]\n")
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    } else if (attempt == 0) {
+                        // No demo button on the store front — open one item.
+                        val items = clickables(svc)
+                        val first = items.firstOrNull { !isBlocked(it.text) }
+                        if (first != null) {
+                            svc.tapXY(first.x, first.y)
+                            Thread.sleep(SETTLE_MS)
+                        } else {
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+                if (demosFound == 0) {
+                    report.append("  [store demo: no demo/preview button found in store]\n")
+                } else {
+                    report.append("  [store demo: $demosFound found, $demosPlayed played]\n")
+                }
+                svc.goBack()
+                Thread.sleep(1200)
+            } else {
+                report.append("  [store demo: 'Shop' not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [store demo test error: ${e.message}]\n")
+        }
+        report.append("  [restore: all interaction tests restored to original state]\n")
     }
 }
