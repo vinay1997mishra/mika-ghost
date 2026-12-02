@@ -59,7 +59,12 @@ object AutoAudit {
         "leave", "create", "upload", "share", "add friend", "rate", "feedback", "call"
     )
 
-    private const val SETTLE_MS = 1500L
+    // Wait after a tap / screen change — just enough for the screen to
+    // settle, no more. His order: "Kahi bhi jyada der ruke nhi, jaha
+    // jitni jarurat hai utna hi ruke, check karke report ready kare or
+    // dusra function check kare" — never linger anywhere; stop only as
+    // long as needed, check, report, move to the next function.
+    private const val SETTLE_MS = 900L
     private const val MAX_DEPTH = 8
     private const val MAX_SCROLLS_PER_SCREEN = 3
 
@@ -232,6 +237,26 @@ object AutoAudit {
                 running = false
             }
         }, "mika-auto-audit").apply { start() }
+    }
+
+    /** Start a full A-to-Z room audit (his "pura room audit kar" order). */
+    fun startRoomAudit(
+        svc: MikaAccessibilityService,
+        targetPkg: String,
+        onReport: (String) -> Unit
+    ) {
+        if (running) return
+        running = true
+        thread = Thread({
+            try {
+                val report = roomAudit(svc, targetPkg)
+                onReport(report)
+            } catch (e: Exception) {
+                try { onReport("room-audit error: ${e.message}") } catch (_: Exception) { }
+            } finally {
+                running = false
+            }
+        }, "mika-room-audit").apply { start() }
     }
 
     fun stop() {
@@ -736,7 +761,7 @@ object AutoAudit {
                 // Tap outside the page (near the top, above a bottom sheet).
                 val dmClose = svc.resources.displayMetrics
                 svc.tapXY(dmClose.widthPixels * 0.5f, dmClose.heightPixels * 0.05f)
-                Thread.sleep(1200)
+                Thread.sleep(SETTLE_MS)
                 val afterOutside = svc.screenDump()
                 if (!afterOutside.startsWith("package=$targetPkg") ||
                     screenTitle(afterOutside) != title
@@ -746,7 +771,7 @@ object AutoAudit {
             }
             if (closedBy.isEmpty()) {
                 if (svc.tapText("Close") || svc.tapText("Cancel") || svc.tapText("✕")) {
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                     val afterX = svc.screenDump()
                     if (!afterX.startsWith("package=$targetPkg") ||
                         screenTitle(afterX) != title
@@ -790,6 +815,128 @@ object AutoAudit {
         report.append("=== DONE: $screens screens, $steps taps | WORKING: $totalWorking functions, NOT WORKING: $totalNotWorking functions\n")
         // BRAIN: how much it has learned so far (it keeps learning).
         report.append("    [brain: ${brainSummary(svc)} — it remembers and gets smarter every audit]\n")
+        return report.toString()
+    }
+
+    /**
+     * FULL ROOM AUDIT (A to Z, in detail) — his order: "pura room audit kar"
+     * / "pura room check kar". Enters ONE room from the Mine tab and audits
+     * EVERYTHING in it, in detail: Room ID, room name, what kind of room it
+     * is, every button/detail/frame/colour, live changes (chat, gifts),
+     * every seat (occupied/locked/empty — DP = occupied, lock icon =
+     * locked, '+' not needed), every user on a seat (tap -> profile card
+     * pop-up -> name/UID/frame, everything written), taking an empty seat
+     * (mic, leave-seat) and leaving it to restore. Har page, har tab is
+     * the auto-audit's job; this is the deep room check.
+     */
+    private fun roomAudit(svc: MikaAccessibilityService, targetPkg: String): String {
+        val report = StringBuilder()
+        report.append("ROOM AUDIT (A to Z, detail): $targetPkg\n")
+        try {
+            if (!svc.openApp(targetPkg)) {
+                report.append("  [room audit: could not open $targetPkg]\n")
+                return report.toString()
+            }
+            Thread.sleep(SETTLE_MS)
+            if (!svc.tapText("Mine")) {
+                report.append("  [room audit: 'Mine' tab not found]\n")
+                return report.toString()
+            }
+            Thread.sleep(SETTLE_MS)
+            val items = clickables(svc)
+            val room = items.firstOrNull { it.text.isNotEmpty() && !isBlocked(it.text) }
+            if (room == null) {
+                report.append("  [room audit: no room found to open]\n")
+                return report.toString()
+            }
+            svc.tapXY(room.x, room.y)
+            Thread.sleep(SETTLE_MS)
+            val roomDump = svc.screenDump()
+            val roomName = screenTitle(roomDump)
+            val roomId = Regex("(?i)room\\s*(?:id|no\\.?)?\\s*[:#]?\\s*(\\d{4,})").find(roomDump)?.groupValues?.getOrNull(1)
+                ?: Regex("\"(\\d{6,})\"").find(roomDump)?.groupValues?.getOrNull(1)
+            report.append("=== ROOM: $roomName | Room ID: ${roomId ?: "not shown"} (never changes) ===\n")
+            report.append("    [understanding: ${screenUnderstanding(roomDump, roomName)}]\n")
+            // Everything on the room screen, in detail.
+            val shot = svc.takeScreenshotBitmap()
+            val buttons = clickables(svc)
+            for (b in buttons) {
+                report.append("  - ${b.text} [${b.place}] colour ${sampleColor(shot, b.x, b.y)}\n")
+            }
+            val frames = framesAndImages(svc)
+            for (f in frames.take(30)) {
+                report.append("  [frame] ${f.desc} [${f.place}] size ${f.size} colour ${sampleColor(shot, f.x, f.y)}\n")
+            }
+            shot?.recycle()
+            val allText = roomDump.lines()
+                .mapNotNull { Regex("\"([^\"]+)\"").find(it)?.groupValues?.getOrNull(1)?.trim() }
+                .filter { it.length >= 2 }.distinct()
+            for (d in allText.take(50)) report.append("  [detail] $d\n")
+            // Live changes in the room: what is happening (chat, gifts).
+            val beforeLive = svc.screenDump()
+            Thread.sleep(SETTLE_MS)
+            val afterLive = svc.screenDump()
+            val liveChanges = diffLines(beforeLive, afterLive)
+            if (liveChanges.isNotEmpty()) {
+                report.append("    [live changes in room: ${liveChanges.take(8).joinToString("; ")}]\n")
+            } else {
+                report.append("    [live changes in room: none in ${SETTLE_MS}ms]\n")
+            }
+            // Seats: occupied (DP) / locked (lock icon) / empty.
+            val seatNodes = clickables(svc)
+            val lockedSeats = seatNodes.count { it.text.contains("lock", ignoreCase = true) }
+            val occupiedSeats = seatNodes.count { it.text.isNotEmpty() && !it.text.contains("lock", ignoreCase = true) && !isBlocked(it.text) }
+            report.append("  [seats: occupied: $occupiedSeats (DP = occupied, NOT locked), locked: $lockedSeats (lock icon stays), empty: tap to sit, '+' not needed, seat has its own logo]\n")
+            // Users on seats: tap each (up to 2) -> profile card pop-up -> everything.
+            var usersChecked = 0
+            for (seat in seatNodes) {
+                if (usersChecked >= 2) break
+                if (seat.text.isEmpty() || seat.text.contains("lock", ignoreCase = true) || isBlocked(seat.text)) continue
+                val beforePop = svc.screenDump()
+                svc.tapXY(seat.x, seat.y)
+                Thread.sleep(SETTLE_MS)
+                val afterPop = svc.screenDump()
+                val popChanges = diffLines(beforePop, afterPop)
+                val cardLines = afterPop.lines()
+                    .mapNotNull { Regex("\"([^\"]+)\"").find(it)?.groupValues?.getOrNull(1)?.trim() }
+                    .filter { it.length >= 2 }.distinct()
+                val uidLine = cardLines.firstOrNull { it.contains("ID", ignoreCase = true) || it.contains("UID", ignoreCase = true) }
+                report.append("  [room user ${usersChecked + 1}: seat '${seat.text}' -> pop-up opened]\n")
+                if (uidLine != null) report.append("    [user ID: $uidLine]\n")
+                for (line in cardLines.take(8)) report.append("    [card: $line]\n")
+                if (popChanges.isNotEmpty()) report.append("    [pop-up changes: ${popChanges.take(5).joinToString("; ")}]\n")
+                usersChecked++
+                svc.goBack()
+                Thread.sleep(SETTLE_MS)
+            }
+            if (usersChecked == 0) report.append("  [room users: no occupied seat found to tap]\n")
+            // Empty seat: sit, check mic/leave, leave to restore.
+            val seatTaken = svc.tapText("+") || svc.tapText("Take seat") ||
+                svc.tapText("Join seat") || svc.tapText("Sit")
+            if (seatTaken) {
+                Thread.sleep(SETTLE_MS)
+                val seatDump = svc.screenDump()
+                val micShown = seatDump.contains("Mic", ignoreCase = true) ||
+                    seatDump.contains("Mute", ignoreCase = true) ||
+                    seatDump.contains("Unmute", ignoreCase = true)
+                val onSeat = seatDump.contains("Leave seat", ignoreCase = true) ||
+                    seatDump.contains("Leave Seat", ignoreCase = true) ||
+                    seatDump.contains("Exit seat", ignoreCase = true)
+                report.append("  [seat: took an empty seat, mic shown: $micShown, leave-seat option shown: $onSeat]\n")
+                val left = svc.tapText("Leave seat") || svc.tapText("Leave Seat") ||
+                    svc.tapText("Exit seat") || svc.tapText("Leave")
+                Thread.sleep(SETTLE_MS)
+                report.append("  [seat: left the seat: $left — restored]\n")
+            } else {
+                report.append("  [seat: no empty seat / take-seat button found]\n")
+            }
+            report.append("    [brain: ${brainSummary(svc)} — it remembers and gets smarter every audit]\n")
+            report.append("=== ROOM AUDIT DONE: room '$roomName' (ID ${roomId ?: "?"}) | $usersChecked users checked, seats audited ===\n")
+            svc.goBack()
+            Thread.sleep(SETTLE_MS)
+        } catch (e: Exception) {
+            report.append("  [room audit error: ${e.message}]\n")
+        }
         return report.toString()
     }
 
@@ -857,7 +1004,7 @@ object AutoAudit {
                         // change Mika can check what RELATED thing changed.
                         val beforeDump = svc.screenDump()
                         if (svc.tapXY(settingsSwitchX, settingsSwitchY)) {
-                            Thread.sleep(1200)
+                            Thread.sleep(SETTLE_MS)
                             val after = svc.currentRootPublic()?.let { newRoot ->
                                 var now: AccessibilityNodeInfo? = null
                                 fun find2(node: AccessibilityNodeInfo?) {
@@ -895,7 +1042,7 @@ object AutoAudit {
                         report.append("  [settings: opened, no switch found to test]\n")
                     }
                     svc.goBack()
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                 } else {
                     report.append("  [settings: 'Setting' not found]\n")
                 }
@@ -916,7 +1063,7 @@ object AutoAudit {
                     svc.tapXY(room.x, room.y)
                     Thread.sleep(SETTLE_MS)
                     if (svc.tapText("Follow")) {
-                        Thread.sleep(1500)
+                        Thread.sleep(SETTLE_MS)
                         val dump = svc.screenDump()
                         val showsFollowing = dump.contains("Following")
                         report.append("  [follow: tapped Follow, button now shows Following: $showsFollowing]\n")
@@ -928,7 +1075,7 @@ object AutoAudit {
                                 Thread.sleep(SETTLE_MS)
                                 report.append("  [follow: Following list opened and checked]\n")
                                 svc.goBack()
-                                Thread.sleep(1200)
+                                Thread.sleep(SETTLE_MS)
                             } else {
                                 report.append("  [follow: Following list button not found]\n")
                             }
@@ -939,7 +1086,7 @@ object AutoAudit {
                         report.append("  [follow: no Follow button in the room]\n")
                     }
                     svc.goBack()
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                 } else {
                     report.append("  [follow: no room found to open]\n")
                 }
@@ -963,7 +1110,7 @@ object AutoAudit {
                         Thread.sleep(800)
                         val sent = svc.tapText("Send") || svc.tapText("send")
                         if (sent) {
-                            Thread.sleep(1500)
+                            Thread.sleep(SETTLE_MS)
                             val dump = svc.screenDump()
                             val shown = dump.contains("Mika audit test")
                             messageSent = shown
@@ -978,7 +1125,7 @@ object AutoAudit {
                         report.append("  [message: could not type in room]\n")
                     }
                     svc.goBack()
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                 } else {
                     report.append("  [message: 'My room' not found]\n")
                 }
@@ -1009,7 +1156,7 @@ object AutoAudit {
                         if (playing) demosPlayed++
                         report.append("  [store demo: played, playing indicator: $playing]\n")
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     } else if (attempt == 0) {
                         // No demo button on the store front — open one item.
                         val items = clickables(svc)
@@ -1030,7 +1177,7 @@ object AutoAudit {
                     report.append("  [store demo: $demosFound found, $demosPlayed played]\n")
                 }
                 svc.goBack()
-                Thread.sleep(1200)
+                Thread.sleep(SETTLE_MS)
             } else {
                 report.append("  [store demo: 'Shop' not found]\n")
             }
@@ -1063,19 +1210,19 @@ object AutoAudit {
                             // Confirm / crop / save.
                             val saved = svc.tapText("Save") || svc.tapText("Done") ||
                                 svc.tapText("Confirm") || svc.tapText("OK") || svc.tapText("Set")
-                            Thread.sleep(1500)
+                            Thread.sleep(SETTLE_MS)
                             dpChanged = saved
                             report.append("  [DP: change flow opened, image picked, saved: $saved]\n")
                             if (saved) changesObserved.add("DP: profile photo changed to a test image")
                             svc.goBack()
-                            Thread.sleep(1200)
+                            Thread.sleep(SETTLE_MS)
                         } else {
                             report.append("  [DP: gallery opened but no image found]\n")
                         }
                     } else {
                         report.append("  [DP: edit opened but no Gallery option found]\n")
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     }
                 } else {
                     report.append("  [DP: Edit Profile / Change photo not found]\n")
@@ -1115,7 +1262,7 @@ object AutoAudit {
                             // (e.g. how the car runs, how the speed shows).
                             val entryFrames = mutableListOf<String>()
                             for (i in 0..2) {
-                                Thread.sleep(1500)
+                                Thread.sleep(SETTLE_MS)
                                 entryFrames.add(svc.screenDump())
                             }
                             val playing = entryFrames.any {
@@ -1197,18 +1344,18 @@ object AutoAudit {
                             }
                             changesObserved.add("entry: '${first.text}' demo played")
                             svc.goBack()
-                            Thread.sleep(1200)
+                            Thread.sleep(SETTLE_MS)
                         } else {
                             report.append("  [entry: '${first.text}' opened, no demo button found]\n")
                         }
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     }
                 } else {
                     report.append("  [entry: Entrance Show category not found in store]\n")
                 }
                 svc.goBack()
-                Thread.sleep(1200)
+                Thread.sleep(SETTLE_MS)
             } else {
                 report.append("  [entry: 'Shop' not found]\n")
             }
@@ -1257,7 +1404,7 @@ object AutoAudit {
                         }
                         usersChecked++
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     }
                     if (usersChecked == 0) {
                         report.append("  [other room: no user seat found to tap]\n")
@@ -1265,7 +1412,7 @@ object AutoAudit {
                         report.append("  [other room: $usersChecked users checked (frame + ID)]\n")
                     }
                     svc.goBack()
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                 } else {
                     report.append("  [other room: no room found to open]\n")
                 }
@@ -1320,7 +1467,7 @@ object AutoAudit {
                         }
                         // Close the pop-up (back) to restore.
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     } else {
                         report.append("  [seat: no occupied seat found to tap]\n")
                     }
@@ -1341,13 +1488,13 @@ object AutoAudit {
                         // Leave the seat to restore.
                         val left = svc.tapText("Leave seat") || svc.tapText("Leave Seat") ||
                             svc.tapText("Exit seat") || svc.tapText("Leave")
-                        Thread.sleep(1500)
+                        Thread.sleep(SETTLE_MS)
                         report.append("  [seat: left the seat: $left — restored]\n")
                     } else {
                         report.append("  [seat: no empty seat / take-seat button found]\n")
                     }
                     svc.goBack()
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                 } else {
                     report.append("  [seat: no room found to open]\n")
                 }
@@ -1374,7 +1521,7 @@ object AutoAudit {
                     report.append("  [own room powers: ${ownRoomPowers.size} functions]\n")
                     for (p in ownRoomPowers) report.append("    [own room: $p]\n")
                     svc.goBack()
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                 } else {
                     report.append("  [own room: 'My room' not found]\n")
                 }
@@ -1406,7 +1553,7 @@ object AutoAudit {
                     report.append("  [what does NOT SHOW in other room: ${if (ownerOnly.isEmpty()) "nothing missing" else ownerOnly.joinToString(", ")}]\n")
                     changesObserved.add("room powers: own room ${ownRoomPowers.size} functions, other room ${otherRoomPowers.size} functions")
                     svc.goBack()
-                    Thread.sleep(1200)
+                    Thread.sleep(SETTLE_MS)
                 } else {
                     report.append("  [other room: no room found to open]\n")
                 }
@@ -1433,7 +1580,7 @@ object AutoAudit {
                 }
                 storeShot?.recycle()
                 svc.goBack()
-                Thread.sleep(1200)
+                Thread.sleep(SETTLE_MS)
             } else {
                 report.append("  [store appearance: Shop/Store not found]\n")
             }
@@ -1458,11 +1605,11 @@ object AutoAudit {
                     if (svc.tapText("Setting")) {
                         Thread.sleep(SETTLE_MS)
                         if (svc.tapXY(settingsSwitchX, settingsSwitchY)) {
-                            Thread.sleep(1200)
+                            Thread.sleep(SETTLE_MS)
                             report.append("  [restore: settings switch put back to $settingsBefore]\n")
                         }
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     }
                 }
             }
@@ -1477,13 +1624,13 @@ object AutoAudit {
                     if (svc.tapText("Following") || svc.tapText("Followings")) {
                         Thread.sleep(SETTLE_MS)
                         if (svc.tapText("Following")) {
-                            Thread.sleep(1200)
+                            Thread.sleep(SETTLE_MS)
                             report.append("  [restore: unfollowed from Following list — back to original]\n")
                         } else {
                             report.append("  [restore: unfollow button not found in list — CHECK manually]\n")
                         }
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     }
                 }
             }
@@ -1499,11 +1646,11 @@ object AutoAudit {
                     if (openedRoom) {
                         Thread.sleep(SETTLE_MS)
                         val deleted = svc.deleteText("Mika audit test")
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                         val gone = !svc.screenDump().contains("Mika audit test")
                         report.append("  [restore: test message deleted: $deleted, gone from room: $gone]\n")
                         svc.goBack()
-                        Thread.sleep(1200)
+                        Thread.sleep(SETTLE_MS)
                     }
                 }
             }
@@ -1533,10 +1680,10 @@ object AutoAudit {
                                 Thread.sleep(SETTLE_MS)
                                 val saved = svc.tapText("Save") || svc.tapText("Done") ||
                                     svc.tapText("Confirm") || svc.tapText("OK") || svc.tapText("Set")
-                                Thread.sleep(1500)
+                                Thread.sleep(SETTLE_MS)
                                 report.append("  [restore: DP change attempted back, saved: $saved — PLEASE CHECK your DP, re-set the original photo by hand if it is not right]\n")
                                 svc.goBack()
-                                Thread.sleep(1200)
+                                Thread.sleep(SETTLE_MS)
                             }
                         }
                     }
