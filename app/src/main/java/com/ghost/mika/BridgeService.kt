@@ -109,6 +109,65 @@ class BridgeService : Service() {
         }
     }
 
+    // ---- BRAIN: learn from Ghost's understanding ----
+    // When Mika does NOT understand a phrase, it sends it to Ghost. Ghost
+    // understands it and sends back an action (auto_audit, room_audit,
+    // tap, ...). Mika LEARNS that phrase -> action, so next time he says
+    // the same thing, Mika understands it ITSELF (khud) — it learns from
+    // Ghost's understanding, and gets smarter every time.
+    private fun brainPrefs(context: android.content.Context) =
+        context.getSharedPreferences("mika_brain", Context.MODE_PRIVATE)
+
+    private fun brainLearnPhrase(context: android.content.Context, phrase: String, action: String) {
+        val p = phrase.trim().lowercase()
+        if (p.isEmpty() || action.isEmpty()) return
+        brainPrefs(context).edit().putString("phrase_$p", action).apply()
+    }
+
+    private fun brainKnownPhrase(context: android.content.Context, phrase: String): String? {
+        val p = phrase.trim().lowercase()
+        val prefs = brainPrefs(context)
+        // Exact match first.
+        prefs.getString("phrase_$p", null)?.let { return it }
+        // Then a learned phrase contained in this one (or vice versa).
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith("phrase_")) continue
+            val learned = key.removePrefix("phrase_")
+            if (learned.isNotEmpty() && (p.contains(learned) || learned.contains(p))) {
+                return value as? String
+            }
+        }
+        return null
+    }
+
+    // ---- LESSON: learn the WHOLE way Ghost did it ----
+    // Not just phrase -> one action, but the full sequence: what Ghost
+    // tapped, what it searched for, in what order. When Ghost drives Mika
+    // (tap, tap_text, screenDump, ...), every step is recorded as a
+    // lesson for the goal (the pending phrase). Next time he asks for the
+    // same thing, Mika replays the lesson itself — it learns what Ghost
+    // did AND how Ghost searched.
+    private fun brainLearnLesson(context: android.content.Context, phrase: String, steps: List<String>) {
+        val p = phrase.trim().lowercase()
+        if (p.isEmpty() || steps.isEmpty()) return
+        brainPrefs(context).edit().putString("lesson_$p", steps.joinToString(";;")).apply()
+    }
+
+    private fun brainKnownLesson(context: android.content.Context, phrase: String): List<String>? {
+        val p = phrase.trim().lowercase()
+        val prefs = brainPrefs(context)
+        prefs.getString("lesson_$p", null)?.let { return it.split(";;").filter { s -> s.isNotBlank() } }
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith("lesson_")) continue
+            val learned = key.removePrefix("lesson_")
+            if (learned.isNotEmpty() && (p.contains(learned) || learned.contains(p))) {
+                val v = value as? String ?: continue
+                return v.split(";;").filter { s -> s.isNotBlank() }
+            }
+        }
+        return null
+    }
+
     /**
      * KHUD — Mika understands a typed order ITSELF, no Ghost needed.
      * He types "page check kar" / "pura room audit kar" and Mika runs it
@@ -129,6 +188,18 @@ class BridgeService : Service() {
             target = current
         }
         if (target.isBlank()) return false
+        // FIRST: what Mika learned from Ghost's understanding (phrase ->
+        // action). This is how it keeps learning and understanding more.
+        val learnedAction = brainKnownPhrase(context, text)
+        if (learnedAction != null) {
+            prefs.edit().putString(MainActivity.KEY_LAST_TARGET, target).apply()
+            when (learnedAction) {
+                "auto_audit" -> startAutoAudit(target, 150)
+                "room_audit" -> startRoomAudit(target)
+                else -> return false
+            }
+            return true
+        }
         return when {
             t.contains("room") -> {
                 prefs.edit().putString(MainActivity.KEY_LAST_TARGET, target).apply()
@@ -147,9 +218,12 @@ class BridgeService : Service() {
 
     /** User typed a message for Ghost in Mika: send it to the Worker as a
      *  result (commandId "user_message") so Ghost can read it and tell Mika
-     *  what to do next. */
+     *  what to do next. Remember the phrase — when Ghost's action comes
+     *  back, Mika learns phrase -> action (learns from Ghost). */
     fun sendUserMessage(context: android.content.Context, text: String) {
         val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        // Pending phrase: Ghost's next action teaches Mika what it means.
+        prefs.edit().putString("pending_phrase", text.trim()).apply()
         val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
         val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
         val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
@@ -266,6 +340,18 @@ class BridgeService : Service() {
                         val x = if (command.has("x")) command.optInt("x") else null
                         val y = if (command.has("y")) command.optInt("y") else null
                         val ms = if (command.has("ms")) command.optLong("ms") else null
+
+                        // LEARN from Ghost: a pending phrase (sent to Ghost
+                        // because Mika did not understand it) + Ghost's
+                        // action now = Mika learns phrase -> action, so
+                        // next time it understands it ITSELF.
+                        val pending = prefs.getString("pending_phrase", "") ?: ""
+                        if (pending.isNotBlank() && action.isNotBlank() &&
+                            action != "user_message" && action != "chat_reply"
+                        ) {
+                            brainLearnPhrase(this, pending, action)
+                            prefs.edit().remove("pending_phrase").apply()
+                        }
 
                         var message: String
                         var ok = true

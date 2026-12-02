@@ -35,6 +35,9 @@ class MainActivity : AppCompatActivity() {
         @Volatile
         var current: MainActivity? = null
 
+        /** Voice input request code. */
+        const val REQUEST_VOICE = 1001
+
         /** Show a Ghost reply bubble in Mika's chat (from any thread). */
         fun showChatReply(text: String) {
             val act = current ?: return
@@ -147,6 +150,26 @@ class MainActivity : AppCompatActivity() {
                 addChatMessage("Ghost ko bhej diya", mine = false)
             }
         }
+        // Mic button: bolke bolo (Hindi) — phone tumhari awaaz ko text me
+        // badal deta hai, phir wahi text Mika ko jata hai (khud samjhe ya
+        // Ghost ko bheje). Android ka built-in voice recognition hai.
+        findViewById<Button>(R.id.btnMic).setOnClickListener {
+            val intent = android.content.Intent(
+                android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH
+            ).apply {
+                putExtra(
+                    android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Bolo — Mika sun raha hai")
+            }
+            try {
+                startActivityForResult(intent, REQUEST_VOICE)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Voice input is phone me nahi hai", Toast.LENGTH_LONG).show()
+            }
+        }
         refreshStatus()
         loadAppList()
     }
@@ -181,6 +204,23 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (current == this) current = null
+    }
+
+    /** Voice result: jo bola, wahi text ban gaya. Use message input me
+     *  daal do — phir tum Send dabakar bhej sakte ho, ya turant bhej do. */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VOICE && resultCode == RESULT_OK && data != null) {
+            val spoken = data.getStringArrayListExtra(
+                android.speech.RecognizerIntent.EXTRA_RESULTS
+            )?.firstOrNull()?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                val input = findViewById<EditText>(R.id.messageInput)
+                input.setText(spoken)
+                // Bolke bola = bhej bhi do (khud samjhe ya Ghost ko jaye).
+                findViewById<Button>(R.id.btnSendMessage).performClick()
+            }
+        }
     }
 
     /** Show all launchable installed apps; tap one to open it. */
