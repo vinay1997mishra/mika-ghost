@@ -63,6 +63,32 @@ object AutoAudit {
     private const val MAX_DEPTH = 8
     private const val MAX_SCROLLS_PER_SCREEN = 3
 
+    /**
+     * If the target app was backed out of / closed, OPEN IT AGAIN instead
+     * of pressing back (back only closes it further). Every reopen is
+     * written in the audit report (user's order). Used by the interaction
+     * tests; the crawl has its own local copy (same logic).
+     */
+    private fun ensureTargetForeground(
+        svc: MikaAccessibilityService,
+        targetPkg: String,
+        report: StringBuilder
+    ): Boolean {
+        if (svc.screenDump().startsWith("package=$targetPkg")) return true
+        svc.goBack()
+        Thread.sleep(SETTLE_MS)
+        if (svc.screenDump().startsWith("package=$targetPkg")) return true
+        if (!svc.openApp(targetPkg)) return false
+        repeat(10) {
+            Thread.sleep(500)
+            if (svc.screenDump().startsWith("package=$targetPkg")) {
+                report.append("  [app reopened: $targetPkg was closed/backed out, opened it again]\n")
+                return true
+            }
+        }
+        return svc.screenDump().startsWith("package=$targetPkg")
+    }
+
     data class Clickable(val text: String, val x: Float, val y: Float, val place: String)
     data class SettingItem(val text: String, val checked: Boolean)
 
@@ -331,13 +357,40 @@ object AutoAudit {
         unlabelled.clear()
         report.append("AUTO-AUDIT: $targetPkg\n")
 
+        // If the target app was backed out of / closed, OPEN IT AGAIN
+        // instead of pressing back (back only closes it further). Every
+        // reopen is written in the audit report (user's order).
+        fun reopenTarget(): Boolean {
+            if (!svc.openApp(targetPkg)) return false
+            // Wait up to 5s for the app to come to the foreground.
+            repeat(10) {
+                Thread.sleep(500)
+                if (svc.screenDump().startsWith("package=$targetPkg")) {
+                    report.append("  [app reopened: $targetPkg was closed/backed out, opened it again]\n")
+                    return true
+                }
+            }
+            return svc.screenDump().startsWith("package=$targetPkg")
+        }
+
+        // Bring the target app back to the foreground: first try back (a
+        // tap may have opened another app), then reopen it if back did
+        // not bring it back.
+        fun backToTarget(): Boolean {
+            if (svc.screenDump().startsWith("package=$targetPkg")) return true
+            svc.goBack()
+            Thread.sleep(SETTLE_MS)
+            if (svc.screenDump().startsWith("package=$targetPkg")) return true
+            return reopenTarget()
+        }
+
         fun explore(depth: Int): Boolean {
             if (!running || steps >= maxSteps || depth > MAX_DEPTH) return true
-            val firstDump = svc.screenDump()
+            var firstDump = svc.screenDump()
             if (!firstDump.startsWith("package=$targetPkg")) {
-                svc.goBack()
-                Thread.sleep(SETTLE_MS)
-                return false
+                if (!backToTarget()) return false
+                firstDump = svc.screenDump()
+                if (!firstDump.startsWith("package=$targetPkg")) return false
             }
             val firstHash = screenHash(firstDump)
             if (firstHash in visited) return true
@@ -443,11 +496,11 @@ object AutoAudit {
                     }
                     // Confirm we are still inside this screen (any scroll
                     // position of it) before tapping.
-                    val now = svc.screenDump()
+                    var now = svc.screenDump()
                     if (!now.startsWith("package=$targetPkg")) {
-                        svc.goBack()
-                        Thread.sleep(SETTLE_MS)
-                        return false
+                        if (!backToTarget()) return false
+                        now = svc.screenDump()
+                        if (!now.startsWith("package=$targetPkg")) return false
                     }
                     val nowHash = screenHash(now)
                     if (nowHash !in seenHashes) {
@@ -474,8 +527,9 @@ object AutoAudit {
                     // report, THEN unfollow).
                     val after = svc.screenDump()
                     if (!after.startsWith("package=$targetPkg")) {
-                        svc.goBack()
-                        Thread.sleep(SETTLE_MS)
+                        // A tap opened another app, or the app was closed —
+                        // back first, reopen it if back did not bring it back.
+                        backToTarget()
                     } else {
                         val afterHash = screenHash(after)
                         if (afterHash !in seenHashes && afterHash !in visited) {
@@ -515,11 +569,11 @@ object AutoAudit {
                 if (!svc.swipeUp()) break
                 scrolls++
                 Thread.sleep(SETTLE_MS)
-                val scrolled = svc.screenDump()
+                var scrolled = svc.screenDump()
                 if (!scrolled.startsWith("package=$targetPkg")) {
-                    svc.goBack()
-                    Thread.sleep(SETTLE_MS)
-                    break
+                    if (!backToTarget()) break
+                    scrolled = svc.screenDump()
+                    if (!scrolled.startsWith("package=$targetPkg")) break
                 }
                 val scrolledHash = screenHash(scrolled)
                 if (scrolledHash in seenHashes) break
@@ -620,6 +674,10 @@ object AutoAudit {
         report: StringBuilder
     ) {
         report.append("=== INTERACTION TESTS (observe first, restore after report)\n")
+
+        // If the app was closed during the crawl, open it again first —
+        // otherwise every test below would fail with "not found".
+        ensureTargetForeground(svc, targetPkg, report)
 
         // What needs restoring in Phase 2.
         var settingsChanged = false
