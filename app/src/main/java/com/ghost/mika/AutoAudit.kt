@@ -868,6 +868,66 @@ object AutoAudit {
             report.append("  [entry test error: ${e.message}]\n")
         }
 
+        // ---- PHASE 1g. Other room: check other users' frames and IDs ----
+        try {
+            if (svc.tapText("Mine")) {
+                Thread.sleep(SETTLE_MS)
+                val items = clickables(svc)
+                val room = items.firstOrNull { it.text.isNotEmpty() && !isBlocked(it.text) }
+                if (room != null) {
+                    svc.tapXY(room.x, room.y)
+                    Thread.sleep(SETTLE_MS)
+                    val roomDump = svc.screenDump()
+                    val roomName = screenTitle(roomDump)
+                    report.append("  [other room: opened '$roomName']\n")
+                    // Tap a user seat/avatar to open their profile card and
+                    // check their frame + ID.
+                    var usersChecked = 0
+                    val seats = clickables(svc)
+                    for (seat in seats) {
+                        if (usersChecked >= 2) break
+                        if (seat.text.isEmpty()) continue
+                        svc.tapXY(seat.x, seat.y)
+                        Thread.sleep(SETTLE_MS)
+                        val cardDump = svc.screenDump()
+                        // Profile card shows name + UID + frame.
+                        val cardLines = cardDump.lines()
+                            .mapNotNull { line ->
+                                Regex("\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.trim()
+                            }
+                            .filter { it.length >= 2 }
+                            .distinct()
+                        val uidLine = cardLines.firstOrNull { it.contains("ID", ignoreCase = true) || it.contains("UID", ignoreCase = true) }
+                        val frameItems = framesAndImages(svc)
+                        report.append("  [room user ${usersChecked + 1}: card opened, ${cardLines.size} text items]\n")
+                        if (uidLine != null) report.append("    [user ID: $uidLine]\n")
+                        for (f in frameItems.take(3)) {
+                            report.append("    [user frame: ${f.desc} [${f.place}] size ${f.size}]\n")
+                        }
+                        for (line in cardLines.take(5)) {
+                            report.append("    [card: $line]\n")
+                        }
+                        usersChecked++
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    }
+                    if (usersChecked == 0) {
+                        report.append("  [other room: no user seat found to tap]\n")
+                    } else {
+                        report.append("  [other room: $usersChecked users checked (frame + ID)]\n")
+                    }
+                    svc.goBack()
+                    Thread.sleep(1200)
+                } else {
+                    report.append("  [other room: no room found to open]\n")
+                }
+            } else {
+                report.append("  [other room: 'Mine' tab not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [other room test error: ${e.message}]\n")
+        }
+
         // ---- CHANGES OBSERVED — one clear list: this setting changed this ----
         report.append("=== CHANGES OBSERVED (what changed from what)\n")
         if (changesObserved.isEmpty()) {
