@@ -63,6 +63,30 @@ object AutoAudit {
     private const val MAX_SCROLLS_PER_SCREEN = 3
 
     data class Clickable(val text: String, val x: Float, val y: Float)
+    data class SettingItem(val text: String, val checked: Boolean)
+
+    /** All switches/checkboxes on the current screen, with their ON/OFF state.
+     *  These are the real settings — recorded on EVERY screen so the report
+     *  shows every setting and its actual state, not just the one tested. */
+    private fun settingsItems(svc: MikaAccessibilityService): List<SettingItem> {
+        val root = svc.currentRootPublic() ?: return emptyList()
+        val out = mutableListOf<SettingItem>()
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null || out.size >= 100) return
+            if (node.isCheckable) {
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val label = if (text.isNotEmpty()) text else desc
+                if (label.isNotEmpty()) {
+                    out.add(SettingItem(label.take(80), node.isChecked))
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i))
+        }
+        walk(root)
+        val seen = mutableSetOf<String>()
+        return out.filter { seen.add(it.text.lowercase()) }
+    }
 
     fun start(
         svc: MikaAccessibilityService,
@@ -173,6 +197,12 @@ object AutoAudit {
             while (running && steps < maxSteps && scrolls <= MAX_SCROLLS_PER_SCREEN) {
                 val items = clickables(svc)
                 for (c in items) report.append("  - ${c.text}\n")
+                // Every setting on this screen, with its real ON/OFF state —
+                // so the report shows 100% of the settings, not just buttons.
+                val settings = settingsItems(svc)
+                for (s in settings) {
+                    report.append("  [setting] ${s.text}: ${if (s.checked) "ON" else "OFF"}\n")
+                }
                 var tappedAny = false
                 for (c in items) {
                     if (!running || steps >= maxSteps) break
@@ -317,7 +347,10 @@ object AutoAudit {
                                 now?.isChecked
                             }
                             settingsChanged = (after != null && after != before)
-                            report.append("  [settings: switch was $before, after change $after — change seen: $settingsChanged]\n")
+                            val switchLabel = sw.text?.toString()?.trim().orEmpty()
+                                .ifEmpty { sw.contentDescription?.toString()?.trim().orEmpty() }
+                                .ifEmpty { "switch" }
+                            report.append("  [settings change: '$switchLabel' was ${if (before) "ON" else "OFF"} -> now ${if (after == true) "ON" else "OFF"} — change seen: $settingsChanged]\n")
                             // Do NOT restore yet — restore happens in Phase 2,
                             // after the report is made.
                         }
