@@ -3,6 +3,7 @@ package com.ghost.mika
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -307,6 +308,29 @@ class MikaAccessibilityService : AccessibilityService() {
     fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
 
+    /** Open an app by its NAME (e.g. "WhatsApp", "Saaky") — finds the
+     *  installed app whose label matches and opens it. Mika can use ALL
+     *  his apps, not just one: he says the name, Mika opens it. */
+    fun openAppByName(name: String): String? {
+        val pm = packageManager
+        val query = name.trim().lowercase()
+        if (query.isEmpty()) return null
+        val apps = try {
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+        } catch (e: Exception) {
+            return null
+        }
+        // Exact label match first, then a label containing the name.
+        val match = apps.firstOrNull {
+            (it.loadLabel(pm)?.toString() ?: "").lowercase() == query
+        } ?: apps.firstOrNull {
+            (it.loadLabel(pm)?.toString() ?: "").lowercase().contains(query)
+        } ?: apps.firstOrNull { it.packageName.lowercase().contains(query) }
+        if (match == null) return null
+        return if (openApp(match.packageName)) match.packageName else null
+    }
+
     fun openApp(packageName: String): Boolean {
         return try {
             val intent = packageManager.getLaunchIntentForPackage(packageName)
@@ -424,6 +448,25 @@ class MikaAccessibilityService : AccessibilityService() {
             "open_app" -> if (!pkg.isNullOrEmpty()) {
                 if (openApp(pkg)) "opened $pkg" else "cannot open $pkg"
             } else "open_app needs package"
+            // Open ANY of his apps by NAME ("WhatsApp kholo", "Saaky kholo").
+            "open_app_by_name" -> if (!text.isNullOrEmpty()) {
+                val opened = openAppByName(text)
+                if (opened != null) "opened $text ($opened)" else "app not found: \"$text\""
+            } else "open_app_by_name needs an app name"
+            // REPLY to a message: type the reply and tap Send. Only when
+            // he explicitly asks Mika to reply — the auto-audit never taps
+            // Send on its own (safety). The reply text comes from him (or
+            // from Ghost). If no Send button is found, the text stays typed
+            // so he can tap Send himself.
+            "reply" -> if (!text.isNullOrEmpty()) {
+                val typed = typeText(text)
+                if (!typed) "reply failed: no message field found"
+                else {
+                    Thread.sleep(500)
+                    val sent = tapText("Send") || tapText("send") || tapText("SEND")
+                    if (sent) "reply sent: \"$text\"" else "reply typed (Send button not found — tap Send yourself): \"$text\""
+                }
+            } else "reply needs the reply text"
             "wait" -> {
                 Thread.sleep(ms ?: 1000L)
                 "waited ${ms ?: 1000}ms"

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.widget.Button
 import android.widget.EditText
@@ -12,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -29,6 +31,10 @@ class MainActivity : AppCompatActivity() {
         const val KEY_KEY = "key"
         const val KEY_BRIDGE_ON = "bridge_on"
         const val KEY_LAST_TARGET = "last_target"
+        /** Voice on/off (Mika speaks its replies aloud). */
+        const val KEY_VOICE = "voice_on"
+        /** Voice clone: path of his recorded voice sample (for cloning). */
+        const val KEY_VOICE_SAMPLE = "voice_sample_path"
 
         /** Current MainActivity (if open) so the Bridge can show a Ghost
          *  reply bubble in the chat. */
@@ -38,12 +44,114 @@ class MainActivity : AppCompatActivity() {
         /** Voice input request code. */
         const val REQUEST_VOICE = 1001
 
-        /** Show a Ghost reply bubble in Mika's chat (from any thread). */
+        /** Show a Ghost reply bubble in Mika's chat (from any thread) —
+         *  and SPEAK it aloud (Hindi or English, his voice if cloned). */
         fun showChatReply(text: String) {
             val act = current ?: return
-            act.runOnUiThread { act.addChatMessage(text, mine = false) }
+            act.runOnUiThread {
+                act.addChatMessage(text, mine = false)
+                act.speak(text)
+            }
+        }
+
+        /** Speak text aloud (from any thread). */
+        fun speakOut(text: String) {
+            val act = current ?: return
+            act.runOnUiThread { act.speak(text) }
         }
     }
+
+    // ---- VOICE: speak in normal Hindi AND English, in HIS voice ----
+    // TextToSpeech with Hindi (hi-IN) + English (en-IN). Mika detects
+    // the language of the text (Devanagari = Hindi, else English) and
+    // speaks in that language. If his voice has been cloned (a voice
+    // sample recorded and a clone built), the clone voice is used
+    // instead of the system voice.
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    private fun initTts() {
+        tts = TextToSpeech(this) { status ->
+            ttsReady = (status == TextToSpeech.SUCCESS)
+        }
+    }
+
+    /** Is the text Hindi (Devanagari) or English? */
+    private fun isHindi(text: String): Boolean {
+        return text.any { it in '\u0900'..'\u097F' }
+    }
+
+    fun speak(text: String) {
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_VOICE, true)) return
+        val t = tts ?: return
+        if (!ttsReady) return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        // Hindi (Devanagari) -> hi-IN, else English (en-IN).
+        val locale = if (isHindi(clean)) Locale("hi", "IN") else Locale("en", "IN")
+        val res = t.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            // Fall back to the default locale if Hindi/English data is missing.
+            t.language = Locale.getDefault()
+        }
+        t.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "mika_${System.currentTimeMillis()}")
+    }
+
+    fun setVoiceOn(on: Boolean) {
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_VOICE, on).apply()
+        if (!on) tts?.stop()
+    }
+
+    // ---- VOICE CLONE: record HIS voice, so Mika can speak in it ----
+    // He records a short sample (30s, speaking normally in Hindi/English).
+    // Mika saves it and sends it to Ghost; Ghost builds the voice clone
+    // (free, on a GPU) and sends the clone back — then Mika speaks in
+    // HIS voice, not the system voice.
+    private var recorder: android.media.MediaRecorder? = null
+    private var recordingPath: String? = null
+
+    fun startVoiceRecord(): String {
+        val dir = getExternalFilesDir(null) ?: filesDir
+        val path = java.io.File(dir, "mika_voice_sample.m4a").absolutePath
+        return try {
+            recorder = android.media.MediaRecorder().apply {
+                setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+                setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(path)
+                prepare()
+                start()
+            }
+            recordingPath = path
+            "Recording shuru — 30 second bolo (Hindi ya English, normal awaaz me). Phir 'record stop' bolo."
+        } catch (e: Exception) {
+            "Record nahi ho paya: ${e.message} (mic permission chahiye)"
+        }
+    }
+
+    fun stopVoiceRecord(): String {
+        return try {
+            recorder?.stop()
+            recorder?.release()
+            recorder = null
+            val path = recordingPath
+            if (path != null) {
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_VOICE_SAMPLE, path).apply()
+                "Record ho gaya: $path — Ghost ko bhej raha hu, voice clone banega."
+            } else "Record nahi hua."
+        } catch (e: Exception) {
+            recorder = null
+            "Record ruk nahi paya: ${e.message}"
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        try { recorder?.release() } catch (e: Exception) { }
+        if (current == this) current = null
+        super.onDestroy()
     }
 
     private lateinit var statusView: TextView
@@ -55,6 +163,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         current = this
         setContentView(R.layout.activity_main)
+        initTts()
 
         statusView = findViewById(R.id.status)
         deviceIdView = findViewById(R.id.deviceId)

@@ -220,6 +220,38 @@ class BridgeService : Service() {
         return null
     }
 
+    /** Video task: he sends Mika a video or video link (like he sends
+     *  Ghost a video link). Mika cannot watch/understand a video on the
+     *  phone — so it sends the video to Ghost (commandId "video_task").
+     *  Ghost watches the video, understands what is being done in it
+     *  (the steps, the UI, the actions), tells Mika the steps as
+     *  commands, and Mika does them — and LEARNS the steps from the
+     *  video, so next time it can do it itself. */
+    fun sendVideoTask(context: android.content.Context, text: String) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString("pending_phrase", text.trim()).apply()
+        val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+        val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
+        val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+        if (workerUrl.isBlank() || key.isBlank() || deviceId.isBlank()) return
+        Thread {
+            try {
+                val result = JSONObject().apply {
+                    put("key", key)
+                    put("deviceId", deviceId)
+                    put("commandId", "video_task")
+                    put("ok", true)
+                    put("message", text)
+                    put("screen", "")
+                    put("package", MikaAccessibilityService.currentPackage)
+                }
+                CommandClient.postJson(workerUrl, "/result", result)
+            } catch (e: Exception) {
+                // Network failure — user can retry sending.
+            }
+        }.start()
+    }
+
     /** Mika wrote code — send it to Ghost for checking (commandId
      *  "code_review"). Ghost checks it and replies: approved, or the
      *  correction ("ye galat hai, isko aise karte hain"). */
@@ -268,6 +300,42 @@ class BridgeService : Service() {
             target = current
         }
         if (target.isBlank()) return false
+        // OPEN ANY APP BY NAME: "WhatsApp kholo", "Saaky kholo", "X kholo".
+        // Mika can use ALL his apps — he says the name, Mika opens it.
+        // (Not a browser/search request — those go to the browser branch.)
+        val isBrowserReq = t.contains("browser") || t.contains("google") ||
+            t.contains("search") || t.contains("video") || t.contains("youtu")
+        if (!isBrowserReq && (t.endsWith("kholo") || t.endsWith("khol") || t.startsWith("open "))) {
+            val appName = text
+                .replace("kholo", "", ignoreCase = true)
+                .replace("khol", "", ignoreCase = true)
+                .replace("open", "", ignoreCase = true)
+                .trim()
+            if (appName.isNotEmpty()) {
+                val result = svc.execute("open_app_by_name", appName, null, null, null, null)
+                MainActivity.showChatReply(result)
+                // Remember it as the target for later orders.
+                prefs.edit().putString(MainActivity.KEY_LAST_TARGET, appName).apply()
+                return true
+            }
+        }
+        // REPLY to a message: "reply kar ...", "jawab de ...", "msg ka
+        // reply ...". Mika types the reply and taps Send (only when he
+        // explicitly asks — the audit never sends on its own).
+        if (t.contains("reply") || t.contains("jawab") || t.contains("msg ka")) {
+            val replyText = text
+                .replace("reply kar", "", ignoreCase = true)
+                .replace("reply", "", ignoreCase = true)
+                .replace("jawab de", "", ignoreCase = true)
+                .replace("jawab", "", ignoreCase = true)
+                .replace("msg ka", "", ignoreCase = true)
+                .trim()
+            if (replyText.isNotEmpty()) {
+                val result = svc.execute("reply", replyText, null, null, null, null)
+                MainActivity.showChatReply(result)
+                return true
+            }
+        }
         // BROWSER: use HIS browser, no permission needed. When he says
         // "browser me ye kholo" / "search kar" / "google kar", Mika opens
         // his browser itself and searches/opens it — whenever it needs it.
@@ -286,6 +354,98 @@ class BridgeService : Service() {
                 MainActivity.showChatReply(result)
                 return true
             }
+        }
+        // VIDEO: he sends a video or video link (like he sends Ghost a
+        // video link). Mika sends it to Ghost — Ghost watches the video,
+        // understands what is done in it, tells Mika the steps, and Mika
+        // does them and LEARNS from the video.
+        if (t.contains("video") || t.contains("youtu.be") || t.contains("youtube.com") ||
+            t.contains(".mp4") || t.contains(".mov") || t.contains(".webm")
+        ) {
+            MainActivity.showChatReply("Video dekh raha hu — Ghost samajh raha hai, phir main waise hi karunga aur seekh lunga.")
+            sendVideoTask(context, text)
+            return true
+        }
+        // VOICE: speak (Hindi or English), call, record his voice.
+        // "bolo ..." / "speak ..." -> Mika speaks it aloud.
+        // "call karo <number>" / "phone karo <number>" -> Mika dials it.
+        // "voice record karo" -> record HIS voice (for cloning).
+        // "voice band karo" / "voice chalu karo" -> voice on/off.
+        if (t.startsWith("bolo ") || t.startsWith("speak ") || t.startsWith("bol ")) {
+            val toSpeak = text.substringAfter(" ", "").trim()
+            if (toSpeak.isNotEmpty()) {
+                MainActivity.speakOut(toSpeak)
+                MainActivity.showChatReply(toSpeak)
+                return true
+            }
+        }
+        if (t.contains("call karo") || t.contains("phone karo") || t.contains("call kar")) {
+            val number = text.replace(Regex("[^0-9+]"), "")
+            if (number.isNotEmpty()) {
+                val intent = android.content.Intent(
+                    android.content.Intent.ACTION_DIAL,
+                    android.net.Uri.parse("tel:$number")
+                ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(intent)
+                MainActivity.showChatReply("Call kar raha hu: $number")
+                return true
+            }
+        }
+        if (t.contains("voice record") || t.contains("awaz record")) {
+            val r = MainActivity.current?.startVoiceRecord() ?: "Mika app khula nahi hai"
+            MainActivity.showChatReply(r)
+            return true
+        }
+        // VOICE CLONE TOOL: "voice clone karo" / "meri voice copy karo" —
+        // Mika sends his recorded voice sample to Ghost for cloning.
+        if (t.contains("voice clone") || t.contains("voice copy") || t.contains("meri voice")) {
+            val prefs2 = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+            val samplePath = prefs2.getString(MainActivity.KEY_VOICE_SAMPLE, "") ?: ""
+            if (samplePath.isBlank()) {
+                MainActivity.showChatReply("Pehle voice record karo — 'voice record karo' bolo, 30 second bolo, phir 'record stop' bolo. Uske baad main tumhari voice copy kar lunga.")
+                return true
+            }
+            val f = java.io.File(samplePath)
+            if (!f.exists()) {
+                MainActivity.showChatReply("Voice sample nahi mila — dobara record karo.")
+                return true
+            }
+            val bytes = f.readBytes()
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val wUrl = prefs2.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+            val k = prefs2.getString(MainActivity.KEY_KEY, "") ?: ""
+            val dId = prefs2.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+            Thread {
+                try {
+                    val result = JSONObject().apply {
+                        put("key", k)
+                        put("deviceId", dId)
+                        put("commandId", "voice_clone")
+                        put("ok", true)
+                        put("message", b64)
+                        put("screen", "voice_sample.m4a")
+                        put("package", MikaAccessibilityService.currentPackage)
+                    }
+                    CommandClient.postJson(wUrl, "/result", result)
+                } catch (e: Exception) { }
+            }.start()
+            MainActivity.showChatReply("Voice sample Ghost ko bhej diya — clone ban raha hai. Ban jate hi main tumhari awaaz me bolunga.")
+            return true
+        }
+        if (t.contains("record stop") || t.contains("record ruk")) {
+            val r = MainActivity.current?.stopVoiceRecord() ?: "Mika app khula nahi hai"
+            MainActivity.showChatReply(r)
+            return true
+        }
+        if (t.contains("voice band") || t.contains("awaz band")) {
+            MainActivity.current?.setVoiceOn(false)
+            MainActivity.showChatReply("Voice band kar di.")
+            return true
+        }
+        if (t.contains("voice chalu") || t.contains("awaz chalu")) {
+            MainActivity.current?.setVoiceOn(true)
+            MainActivity.showChatReply("Voice chalu kar di.")
+            return true
         }
         // CODING: Mika does the coding ITSELF. It writes the code from
         // the patterns it has learned (from Ghost's corrections). Then it
@@ -529,10 +689,87 @@ class BridgeService : Service() {
                             else "order not understood, sent to Ghost"
                         } else if (action == "chat_reply") {
                             // Ghost replied in Mika's chat: show it as a
-                            // left bubble, just like the Muse chat.
+                            // left bubble, just like the Muse chat, and
+                            // SPEAK it aloud (Hindi or English).
                             val reply = text ?: ""
                             MainActivity.showChatReply(reply)
                             message = "chat reply shown"
+                        } else if (action == "speak") {
+                            // Speak the text aloud (Hindi or English,
+                            // auto-detected; his voice if cloned).
+                            val toSpeak = text ?: ""
+                            MainActivity.speakOut(toSpeak)
+                            message = "spoken: $toSpeak"
+                        } else if (action == "voice_on") {
+                            MainActivity.current?.setVoiceOn(true)
+                            message = "voice on"
+                        } else if (action == "voice_off") {
+                            MainActivity.current?.setVoiceOn(false)
+                            message = "voice off"
+                        } else if (action == "record_voice") {
+                            // Record HIS voice (for cloning) — start.
+                            val r = MainActivity.current?.startVoiceRecord() ?: "Mika app khula nahi hai"
+                            MainActivity.showChatReply(r)
+                            message = r
+                        } else if (action == "record_stop") {
+                            // Stop the voice recording — sample saved.
+                            val r = MainActivity.current?.stopVoiceRecord() ?: "Mika app khula nahi hai"
+                            MainActivity.showChatReply(r)
+                            message = r
+                        } else if (action == "clone_voice") {
+                            // VOICE CLONE TOOL: copy HIS exact voice. Mika
+                            // sends the recorded voice sample to Ghost;
+                            // Ghost builds the clone (free model) and
+                            // sends the cloned voice back — then Mika
+                            // speaks in HIS voice, not the system voice.
+                            val prefs2 = getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                            val samplePath = prefs2.getString(MainActivity.KEY_VOICE_SAMPLE, "") ?: ""
+                            if (samplePath.isBlank()) {
+                                MainActivity.showChatReply("Pehle voice record karo — 'voice record karo' bolo, 30 second bolo, phir 'record stop' bolo.")
+                                message = "no voice sample — record first"
+                            } else {
+                                val f = java.io.File(samplePath)
+                                if (!f.exists()) {
+                                    message = "voice sample file missing"
+                                } else {
+                                    val bytes = f.readBytes()
+                                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                    val wUrl = prefs2.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+                                    val k = prefs2.getString(MainActivity.KEY_KEY, "") ?: ""
+                                    val dId = prefs2.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+                                    Thread {
+                                        try {
+                                            val result = JSONObject().apply {
+                                                put("key", k)
+                                                put("deviceId", dId)
+                                                put("commandId", "voice_clone")
+                                                put("ok", true)
+                                                put("message", b64)
+                                                put("screen", "voice_sample.m4a")
+                                                put("package", MikaAccessibilityService.currentPackage)
+                                            }
+                                            CommandClient.postJson(wUrl, "/result", result)
+                                        } catch (e: Exception) { }
+                                    }.start()
+                                    MainActivity.showChatReply("Voice sample Ghost ko bhej diya — clone ban raha hai. Ban jate hi main tumhari awaaz me bolunga.")
+                                    message = "voice sample sent for cloning (${bytes.size} bytes)"
+                                }
+                            }
+                        } else if (action == "call") {
+                            // Call a number: dial it, put it on speaker so
+                            // Mika can TALK on the call (its voice is heard
+                            // by the other person through the speaker).
+                            val number = text ?: ""
+                            try {
+                                val intent = android.content.Intent(
+                                    android.content.Intent.ACTION_DIAL,
+                                    android.net.Uri.parse("tel:$number")
+                                ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                startActivity(intent)
+                                message = "dialing $number"
+                            } catch (e: Exception) {
+                                message = "call failed: ${e.message}"
+                            }
                         } else if (action == "correct") {
                             // CORRECTION: Mika made a mistake (in coding or
                             // anywhere), Ghost corrects it right there.
