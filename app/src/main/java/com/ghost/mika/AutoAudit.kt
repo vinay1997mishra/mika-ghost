@@ -563,21 +563,26 @@ object AutoAudit {
                         // back first, reopen it if back did not bring it back.
                         backToTarget()
                     } else {
-                        val afterHash = screenHash(after)
-                        if (afterHash !in seenHashes && afterHash !in visited) {
+                        // New screen or same screen? Compare TITLES, not
+                        // hashes — on live screens (Mine tab, rooms) the
+                        // hash changes on every dump (banner rotates, rooms
+                        // update), so a hash comparison treats EVERY tap as
+                        // a "new screen" and recurses into duplicates until
+                        // the audit ends early. The title is stable.
+                        val afterTitle = screenTitle(after)
+                        if (afterTitle != title) {
                             // A genuinely new screen — record what this button
                             // DOES (its job), then explore it, then back
                             // (only if it is still open — it may have closed
                             // itself during its own close test).
-                            val newTitle = screenTitle(after)
-                            report.append("  [button '${c.text}' -> WORKING: opens $newTitle]\n")
+                            report.append("  [button '${c.text}' -> WORKING: opens $afterTitle]\n")
                             pageWorking++
                             totalWorking++
                             if (explore(depth + 1)) {
                                 svc.goBack()
                                 Thread.sleep(SETTLE_MS)
                             }
-                        } else if (afterHash in seenHashes) {
+                        } else {
                             // Same screen — the button did something here
                             // (popup, toggle, toast). Record what changed.
                             val changed = diffLines(now, after)
