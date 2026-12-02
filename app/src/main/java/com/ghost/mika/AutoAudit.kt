@@ -309,37 +309,27 @@ object AutoAudit {
         var screens = 0
         report.append("AUTO-AUDIT: $targetPkg\n")
 
-        fun explore(depth: Int) {
-            if (!running || steps >= maxSteps || depth > MAX_DEPTH) return
+        fun explore(depth: Int): Boolean {
+            if (!running || steps >= maxSteps || depth > MAX_DEPTH) return true
             val firstDump = svc.screenDump()
             if (!firstDump.startsWith("package=$targetPkg")) {
                 svc.goBack()
                 Thread.sleep(SETTLE_MS)
-                return
+                return false
             }
             val firstHash = screenHash(firstDump)
-            if (firstHash in visited) return
+            if (firstHash in visited) return true
             visited.add(firstHash)
             screens++
             val title = screenTitle(firstDump)
             val info = screenInfo(svc)
             report.append("=== SCREEN $screens (depth $depth): $title\n")
             report.append("    [page: ${info.type} | size: ${info.size} | place: ${info.position}]\n")
-            // Does this page close by itself, or does it stay open?
-            // Wait 3s without touching anything: if the page changed or
-            // went away on its own, it auto-closes; if it is still the
-            // same page, it stays open until the user closes it.
-            Thread.sleep(3000)
-            val afterWaitDump = svc.screenDump()
-            val afterWaitTitle = screenTitle(afterWaitDump)
-            if (!afterWaitDump.startsWith("package=$targetPkg") || afterWaitTitle != title) {
-                report.append("    [page: CLOSES BY ITSELF (auto-close)]\n")
-                // The page went away on its own — do not explore the screen
-                // that replaced it from here; the caller handles it.
-                return
-            } else {
-                report.append("    [page: STAYS OPEN]\n")
-            }
+            // NOTE: the functions on this page are checked FIRST (by
+            // touching them in the scroll loop below). Only after every
+            // function is checked does the close test run at the end —
+            // so even a page that closes by itself gets its functions
+            // checked before it goes away.
 
             // Everything tried on THIS screen (across all scroll positions),
             // so a function is never tapped twice and nothing is missed.
@@ -422,7 +412,7 @@ object AutoAudit {
                     if (!now.startsWith("package=$targetPkg")) {
                         svc.goBack()
                         Thread.sleep(SETTLE_MS)
-                        return
+                        return false
                     }
                     val nowHash = screenHash(now)
                     if (nowHash !in seenHashes) {
@@ -430,7 +420,7 @@ object AutoAudit {
                         // (e.g. a popup). Go back and let the caller handle it.
                         svc.goBack()
                         Thread.sleep(SETTLE_MS)
-                        return
+                        return false
                     }
                     if (!svc.tapXY(c.x, c.y)) continue
                     tappedAny = true
@@ -452,12 +442,15 @@ object AutoAudit {
                         val afterHash = screenHash(after)
                         if (afterHash !in seenHashes && afterHash !in visited) {
                             // A genuinely new screen — record what this button
-                            // DOES (its job), then explore it, then back.
+                            // DOES (its job), then explore it, then back
+                            // (only if it is still open — it may have closed
+                            // itself during its own close test).
                             val newTitle = screenTitle(after)
                             report.append("  [button '${c.text}' -> opens: $newTitle]\n")
-                            explore(depth + 1)
-                            svc.goBack()
-                            Thread.sleep(SETTLE_MS)
+                            if (explore(depth + 1)) {
+                                svc.goBack()
+                                Thread.sleep(SETTLE_MS)
+                            }
                         } else if (afterHash in seenHashes) {
                             // Same screen — the button did something here
                             // (popup, toggle, toast). Record what changed.
@@ -494,6 +487,49 @@ object AutoAudit {
             // of what — so the report shows the count for every page.
             val totalItems = pageButtons.size + pageSettings.size + pageDetails.size + pageFrames.size
             report.append("    [page summary: ${pageButtons.size} buttons, ${pageSettings.size} settings, ${pageDetails.size} details, ${pageFrames.size} frames/images — total $totalItems items]\n")
+            // HOW DOES THIS PAGE CLOSE? All its functions are already
+            // checked (by touching them above). Now test the close:
+            // tapping outside (popups / bottom sheets), then X / Close.
+            // Returns true if the page is STILL OPEN (caller presses back),
+            // false if it already closed (caller must NOT press back).
+            val stillDump = svc.screenDump()
+            val stillHere = stillDump.startsWith("package=$targetPkg") &&
+                screenTitle(stillDump) == title
+            if (!stillHere) {
+                report.append("    [close: page already closed during exploration (auto-closed or closed by a tap)]\n")
+                return false
+            }
+            var closedBy = ""
+            if (info.type != "full page") {
+                // Tap outside the page (near the top, above a bottom sheet).
+                val dmClose = svc.resources.displayMetrics
+                svc.tapXY(dmClose.widthPixels * 0.5f, dmClose.heightPixels * 0.05f)
+                Thread.sleep(1200)
+                val afterOutside = svc.screenDump()
+                if (!afterOutside.startsWith("package=$targetPkg") ||
+                    screenTitle(afterOutside) != title
+                ) {
+                    closedBy = "tapping outside"
+                }
+            }
+            if (closedBy.isEmpty()) {
+                if (svc.tapText("Close") || svc.tapText("Cancel") || svc.tapText("✕")) {
+                    Thread.sleep(1200)
+                    val afterX = svc.screenDump()
+                    if (!afterX.startsWith("package=$targetPkg") ||
+                        screenTitle(afterX) != title
+                    ) {
+                        closedBy = "tapping X/Close"
+                    }
+                }
+            }
+            if (closedBy.isEmpty()) {
+                report.append("    [close: STAYS OPEN — closes by pressing back]\n")
+                return true
+            } else {
+                report.append("    [close: closes by $closedBy]\n")
+                return false
+            }
         }
 
         explore(0)
