@@ -129,7 +129,15 @@ object AutoAudit {
         return BLOCK.any { t.contains(it) }
     }
 
-    /** Hash of the visible text on a screen — same content = same hash. */
+    /** The title of a screen (first quoted text) — what the screen is. */
+    private fun screenTitle(dump: String): String {
+        return dump.lines()
+            .mapNotNull { line ->
+                Regex("\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
+                    ?.takeIf { it.length >= 2 }
+            }
+            .firstOrNull() ?: "screen"
+    }
     private fun screenHash(dump: String): Int {
         return dump.lines()
             .map { it.trim() }
@@ -256,10 +264,22 @@ object AutoAudit {
                     } else {
                         val afterHash = screenHash(after)
                         if (afterHash !in seenHashes && afterHash !in visited) {
-                            // A genuinely new screen — explore it, then back.
+                            // A genuinely new screen — record what this button
+                            // DOES (its job), then explore it, then back.
+                            val newTitle = screenTitle(after)
+                            report.append("  [button '${c.text}' -> opens: $newTitle]\n")
                             explore(depth + 1)
                             svc.goBack()
                             Thread.sleep(SETTLE_MS)
+                        } else if (afterHash in seenHashes) {
+                            // Same screen — the button did something here
+                            // (popup, toggle, toast). Record what changed.
+                            val changed = diffLines(now, after)
+                            if (changed.isNotEmpty()) {
+                                report.append("  [button '${c.text}' -> on this screen: ${changed.take(3).joinToString("; ")}]\n")
+                            } else {
+                                report.append("  [button '${c.text}' -> no visible change]\n")
+                            }
                         }
                         // Same screen (or a scroll position of it): keep going.
                     }
