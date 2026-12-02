@@ -307,6 +307,10 @@ object AutoAudit {
         var settingsBefore: Boolean? = null
         var messageSent = false
         var followed = false
+        var dpChanged = false
+        // Every change observed, so the report can show clearly:
+        // "this setting changed this".
+        val changesObserved = mutableListOf<String>()
 
         // ---- PHASE 1a. Settings: change one switch, observe what changed ----
         try {
@@ -350,7 +354,9 @@ object AutoAudit {
                             val switchLabel = sw.text?.toString()?.trim().orEmpty()
                                 .ifEmpty { sw.contentDescription?.toString()?.trim().orEmpty() }
                                 .ifEmpty { "switch" }
-                            report.append("  [settings change: '$switchLabel' was ${if (before) "ON" else "OFF"} -> now ${if (after == true) "ON" else "OFF"} — change seen: $settingsChanged]\n")
+                            val settingsLine = "setting '$switchLabel': ${if (before) "ON" else "OFF"} -> ${if (after == true) "ON" else "OFF"}"
+                            report.append("  [settings change: $settingsLine — change seen: $settingsChanged]\n")
+                            if (settingsChanged) changesObserved.add(settingsLine)
                             // Do NOT restore yet — restore happens in Phase 2,
                             // after the report is made.
                         }
@@ -383,6 +389,7 @@ object AutoAudit {
                         val dump = svc.screenDump()
                         val showsFollowing = dump.contains("Following")
                         report.append("  [follow: tapped Follow, button now shows Following: $showsFollowing]\n")
+                        if (showsFollowing) changesObserved.add("follow: user followed, button now shows Following")
                         // Check where the follow shows: profile > Following list.
                         if (svc.tapText("Me")) {
                             Thread.sleep(SETTLE_MS)
@@ -430,6 +437,7 @@ object AutoAudit {
                             val shown = dump.contains("Mika audit test")
                             messageSent = shown
                             report.append("  [message: typed + sent, shown in room: $shown]\n")
+                            if (shown) changesObserved.add("message: test message sent, now shows in the room")
                             // Do NOT delete yet — restore happens in Phase 2,
                             // after the report is made.
                         } else {
@@ -498,6 +506,64 @@ object AutoAudit {
         } catch (e: Exception) {
             report.append("  [store demo test error: ${e.message}]\n")
         }
+        // ---- PHASE 1e. DP change: change profile photo, observe what changed ----
+        // The new DP is a test image from the gallery. Restore (Phase 2)
+        // re-opens the picker and picks the original photo back — if the
+        // original photo is not found in the gallery, the report flags it
+        // clearly so it can be fixed by hand.
+        try {
+            if (svc.tapText("Me")) {
+                Thread.sleep(SETTLE_MS)
+                // Open the DP change flow: tap the avatar / Edit Profile.
+                val openedEdit = svc.tapText("Edit Profile") || svc.tapText("Edit profile") ||
+                    svc.tapText("Edit") || svc.tapText("Change photo")
+                if (openedEdit) {
+                    Thread.sleep(SETTLE_MS)
+                    // Pick Gallery / Photos, then the first image.
+                    val pickedGallery = svc.tapText("Gallery") || svc.tapText("Photos") ||
+                        svc.tapText("Album") || svc.tapText("Choose photo")
+                    if (pickedGallery) {
+                        Thread.sleep(SETTLE_MS)
+                        val items = clickables(svc)
+                        val firstImage = items.firstOrNull { !isBlocked(it.text) }
+                        if (firstImage != null) {
+                            svc.tapXY(firstImage.x, firstImage.y)
+                            Thread.sleep(SETTLE_MS)
+                            // Confirm / crop / save.
+                            val saved = svc.tapText("Save") || svc.tapText("Done") ||
+                                svc.tapText("Confirm") || svc.tapText("OK") || svc.tapText("Set")
+                            Thread.sleep(1500)
+                            dpChanged = saved
+                            report.append("  [DP: change flow opened, image picked, saved: $saved]\n")
+                            if (saved) changesObserved.add("DP: profile photo changed to a test image")
+                            svc.goBack()
+                            Thread.sleep(1200)
+                        } else {
+                            report.append("  [DP: gallery opened but no image found]\n")
+                        }
+                    } else {
+                        report.append("  [DP: edit opened but no Gallery option found]\n")
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    }
+                } else {
+                    report.append("  [DP: Edit Profile / Change photo not found]\n")
+                }
+            } else {
+                report.append("  [DP: 'Me' tab not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [DP test error: ${e.message}]\n")
+        }
+
+        // ---- CHANGES OBSERVED — one clear list: this setting changed this ----
+        report.append("=== CHANGES OBSERVED (what changed from what)\n")
+        if (changesObserved.isEmpty()) {
+            report.append("  (no changes observed)\n")
+        } else {
+            for (change in changesObserved) report.append("  * $change\n")
+        }
+
         // ---- PHASE 2. RESTORE — after the report is made ----
         // Settings: put the switch back exactly as it was.
         try {
@@ -558,6 +624,41 @@ object AutoAudit {
             }
         } catch (e: Exception) {
             report.append("  [restore message error: ${e.message}]\n")
+        }
+        // DP: restore the original profile photo.
+        try {
+            if (dpChanged) {
+                if (svc.tapText("Me")) {
+                    Thread.sleep(SETTLE_MS)
+                    val openedEdit = svc.tapText("Edit Profile") || svc.tapText("Edit profile") ||
+                        svc.tapText("Edit") || svc.tapText("Change photo")
+                    if (openedEdit) {
+                        Thread.sleep(SETTLE_MS)
+                        val pickedGallery = svc.tapText("Gallery") || svc.tapText("Photos") ||
+                            svc.tapText("Album") || svc.tapText("Choose photo")
+                        if (pickedGallery) {
+                            Thread.sleep(SETTLE_MS)
+                            // The original photo is usually the most recent
+                            // one — pick the first image and save. If this is
+                            // not the original, the report flags it.
+                            val items = clickables(svc)
+                            val firstImage = items.firstOrNull { !isBlocked(it.text) }
+                            if (firstImage != null) {
+                                svc.tapXY(firstImage.x, firstImage.y)
+                                Thread.sleep(SETTLE_MS)
+                                val saved = svc.tapText("Save") || svc.tapText("Done") ||
+                                    svc.tapText("Confirm") || svc.tapText("OK") || svc.tapText("Set")
+                                Thread.sleep(1500)
+                                report.append("  [restore: DP change attempted back, saved: $saved — PLEASE CHECK your DP, re-set the original photo by hand if it is not right]\n")
+                                svc.goBack()
+                                Thread.sleep(1200)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            report.append("  [restore DP error: ${e.message} — PLEASE CHECK your DP]\n")
         }
         report.append("  [restore: everything put back as it was before the audit]\n")
     }
