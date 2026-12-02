@@ -285,6 +285,45 @@ object AutoAudit {
             }
             .firstOrNull() ?: "screen"
     }
+
+    // Understand the screen the way a person does when looking at it:
+    // what KIND of screen is this, and what is on it? (Not a hash, not a
+    // node list — a meaning.) The audit records this understanding for
+    // every screen, so the report reads like a person who saw the screen.
+    private fun screenUnderstanding(dump: String, title: String): String {
+        val lower = dump.lowercase()
+        val texts = dump.lines()
+            .mapNotNull { Regex("\"([^\"]+)\"").find(it)?.groupValues?.getOrNull(1)?.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+        fun has(vararg words: String) = words.any { lower.contains(it) }
+        return when {
+            has("room ranking", "lucky draw") -> {
+                val pool = texts.firstOrNull { it.replace(",", "").all { c -> c.isDigit() } && it.length >= 7 }
+                "Mine tab (home): lucky draw prize pool ${pool ?: "?"}, room ranking, live rooms list"
+            }
+            has("mic", "leave seat") || (has("room") && has("gift", "chat")) ->
+                "Voice chat room: seats, mic, chat, gifts"
+            has("recharge", "vip") && has("shop", "customization") ->
+                "Profile (Me) tab: user info, VIP, shop, settings"
+            has("shop") && has("car", "frame") ->
+                "Shop: items for sale (cars, frames, etc.)"
+            has("setting") && has("logout", "about", "version") ->
+                "Settings page"
+            has("family") && has("ranking") ->
+                "Family page: family info and ranking"
+            has("cp") && has("nest") ->
+                "CP Nest page"
+            has("medal") ->
+                "Medal page"
+            has("event") && title.equals("events", ignoreCase = true) ->
+                "Events tab"
+            has("party") && has("discover") && has("message") && has("me") ->
+                "Main tab bar screen (Party/Discover/Family/Message/Me): '$title'"
+            else ->
+                "Screen '$title': ${texts.take(6).joinToString(", ")}"
+        }
+    }
     private fun screenHash(dump: String): Int {
         // Hash the screen's STRUCTURE only (node class + bounds + flags),
         // NOT its text. Live screens (Mine tab, rooms) constantly change
@@ -433,6 +472,10 @@ object AutoAudit {
             val title = screenTitle(firstDump)
             val info = screenInfo(svc)
             report.append("=== SCREEN $screens (depth $depth): $title\n")
+            // Understand this screen like a person looking at it, and write
+            // that understanding down — what kind of screen it is and what
+            // is on it.
+            report.append("    [understanding: ${screenUnderstanding(firstDump, title)}]\n")
             report.append("    [page: ${info.type} | size: ${info.size} | place: ${info.position}]\n")
             // NOTE: the functions on this page are checked FIRST (by
             // touching them in the scroll loop below). Only after every
