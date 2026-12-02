@@ -528,21 +528,19 @@ object AutoAudit {
                         skippedSafety.add(c.text)
                         continue
                     }
-                    // Confirm we are still inside this screen (any scroll
-                    // position of it) before tapping.
+                    // Confirm Saaky is still in the foreground before
+                    // tapping. NOTE: do NOT compare screen hashes here —
+                    // live screens (Mine tab, rooms) change their layout
+                    // constantly (banner rotates, rooms appear/disappear),
+                    // so even a structure-only hash never matches and the
+                    // crawler would press back and stop tapping (v9: 0 taps
+                    // on Mine). The post-tap logic below already handles a
+                    // screen change after a tap.
                     var now = svc.screenDump()
                     if (!now.startsWith("package=$targetPkg")) {
                         if (!backToTarget()) return false
                         now = svc.screenDump()
                         if (!now.startsWith("package=$targetPkg")) return false
-                    }
-                    val nowHash = screenHash(now)
-                    if (nowHash !in seenHashes) {
-                        // We landed on a different screen without tapping
-                        // (e.g. a popup). Go back and let the caller handle it.
-                        svc.goBack()
-                        Thread.sleep(SETTLE_MS)
-                        return false
                     }
                     if (!svc.tapXY(c.x, c.y)) {
                         problems.add("tap failed on button '${c.text}' (screen '$title')")
