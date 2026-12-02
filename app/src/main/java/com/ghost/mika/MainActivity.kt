@@ -126,6 +126,42 @@ class MainActivity : AppCompatActivity() {
                 if (intent != null) {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(intent)
+                    // No Ghost commands needed: opening an app auto-starts
+                    // the full audit. Mika finds every function by itself
+                    // (small or big) and posts the report when done.
+                    if (MikaAccessibilityService.instance != null) {
+                        BridgeService.start(this)
+                        Thread {
+                            try { Thread.sleep(2500) } catch (e: InterruptedException) { }
+                            // Start the audit from the app's own service.
+                            val svc = MikaAccessibilityService.instance
+                            if (svc != null) {
+                                val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                val url = prefs.getString(KEY_WORKER_URL, "") ?: ""
+                                val k = prefs.getString(KEY_KEY, "") ?: ""
+                                val did = prefs.getString(KEY_DEVICE_ID, "") ?: ""
+                                if (url.isNotBlank() && k.isNotBlank() && did.isNotBlank()) {
+                                    svc.startAutoAudit(app.packageName, 150) { report ->
+                                        try {
+                                            val result = org.json.JSONObject().apply {
+                                                put("key", k)
+                                                put("deviceId", did)
+                                                put("commandId", "auto_audit_report")
+                                                put("ok", true)
+                                                put("message", "auto-audit complete")
+                                                put("screen", report)
+                                                put("package", MikaAccessibilityService.currentPackage)
+                                            }
+                                            CommandClient.postJson(url, "/result", result)
+                                        } catch (e: Exception) { }
+                                    }
+                                    runOnUiThread {
+                                        Toast.makeText(this, "Auto-audit shuru — $label", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }.start()
+                    }
                 } else {
                     Toast.makeText(this, "Ye app khul nahi raha", Toast.LENGTH_SHORT).show()
                 }

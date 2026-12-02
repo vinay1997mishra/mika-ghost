@@ -243,6 +243,26 @@ class MikaAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ---- Auto-audit support (v6) ----
+
+    /** Public root for the AutoAudit crawler. */
+    fun currentRootPublic(): AccessibilityNodeInfo? = currentRoot()
+
+    /** Public tap for the AutoAudit crawler. */
+    fun tapXY(x: Float, y: Float): Boolean = tapAt(x, y)
+
+    /**
+     * Start the fully autonomous auto-audit. The crawler runs on its own
+     * thread, finds every function in [targetPkg] by itself and calls
+     * [onReport] once with the full audit. No Ghost commands are needed
+     * while it runs.
+     */
+    fun startAutoAudit(targetPkg: String, maxSteps: Int, onReport: (String) -> Unit) {
+        AutoAudit.start(this, targetPkg, maxSteps, onReport)
+    }
+
+    fun stopAutoAudit() = AutoAudit.stop()
+
     // ---- Command execution (called by BridgeService) ----
 
     /**
@@ -272,6 +292,10 @@ class MikaAccessibilityService : AccessibilityService() {
                 "waited ${ms ?: 1000}ms"
             }
             "screen" -> "screen captured"
+            "stop_audit" -> {
+                AutoAudit.stop()
+                "auto-audit stopped"
+            }
             else -> "unknown action: $action"
         }
     }

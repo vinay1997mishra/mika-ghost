@@ -22,8 +22,12 @@ class BridgeService : Service() {
     companion object {
         const val CHANNEL_ID = "mika_bridge"
         const val NOTIF_ID = 1001
-        private const val POLL_MS = 3000L
-        private const val HEARTBEAT_EVERY_POLLS = 5
+        // Poll every 10s (was 3s) — the 3s poll burned ~29k Cloudflare
+        // requests/day and pushed the free limit to 50%. 10s is still
+        // fast enough for commands; the auto-audit runs on the phone
+        // itself and needs no per-step commands at all.
+        private const val POLL_MS = 10000L
+        private const val HEARTBEAT_EVERY_POLLS = 3
 
         fun start(context: Context) {
             val intent = Intent(context, BridgeService::class.java)
@@ -42,6 +46,40 @@ class BridgeService : Service() {
     @Volatile
     private var running = false
     private var workerThread: Thread? = null
+
+    /** Post the finished auto-audit report to the Worker as a /result. */
+    private fun postAuditReport(
+        workerUrl: String, key: String, deviceId: String, report: String
+    ) {
+        try {
+            val result = JSONObject().apply {
+                put("key", key)
+                put("deviceId", deviceId)
+                put("commandId", "auto_audit_report")
+                put("ok", true)
+                put("message", "auto-audit complete")
+                put("screen", report)
+                put("package", MikaAccessibilityService.currentPackage)
+            }
+            CommandClient.postJson(workerUrl, "/result", result)
+        } catch (e: Exception) {
+            // Report is also kept in the log; Ghost can re-request it.
+        }
+    }
+
+    /** Start the autonomous auto-audit for [pkg] (no Ghost commands needed). */
+    fun startAutoAudit(pkg: String, maxSteps: Int = 150) {
+        val svc = MikaAccessibilityService.instance ?: return
+        val prefs = getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+        val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
+        val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+        svc.startAutoAudit(pkg, maxSteps) { report ->
+            if (workerUrl.isNotBlank() && key.isNotBlank() && deviceId.isNotBlank()) {
+                postAuditReport(workerUrl, key, deviceId, report)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -66,6 +104,7 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         running = false
+        AutoAudit.stop()
         workerThread?.interrupt()
         super.onDestroy()
     }
@@ -108,6 +147,15 @@ class BridgeService : Service() {
                         if (svc == null) {
                             ok = false
                             message = "Accessibility service OFF hai — Settings me Mika ko on karo"
+                        } else if (action == "auto_audit") {
+                            // Fully autonomous audit: the phone explores the
+                            // app by itself, no Ghost commands needed while
+                            // it runs. The final report posts to /result
+                            // when the crawl finishes.
+                            val targetPkg = pkg ?: MikaAccessibilityService.currentPackage
+                            val steps = if (command.has("max_steps")) command.optInt("max_steps", 150) else 150
+                            startAutoAudit(targetPkg, steps)
+                            message = "auto-audit started for $targetPkg"
                         } else {
                             message = try {
                                 svc.execute(action, text, x, y, pkg, ms)
