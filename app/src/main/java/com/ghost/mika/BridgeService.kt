@@ -168,6 +168,31 @@ class BridgeService : Service() {
         return null
     }
 
+    // ---- CORRECTION: learn from mistakes, right where they happen ----
+    // In coding, when Mika makes a mistake, Ghost corrects it right there
+    // ("ye galat hai, sahi ye hai"). Mika saves the correction (mistake ->
+    // right way) in its brain, so it never repeats that mistake. Next
+    // time the same thing comes up, Mika uses the corrected way itself.
+    private fun brainLearnCorrection(context: android.content.Context, mistake: String, rightWay: String) {
+        val m = mistake.trim().lowercase()
+        if (m.isEmpty() || rightWay.isBlank()) return
+        brainPrefs(context).edit().putString("correction_$m", rightWay.trim()).apply()
+    }
+
+    private fun brainKnownCorrection(context: android.content.Context, situation: String): String? {
+        val s = situation.trim().lowercase()
+        val prefs = brainPrefs(context)
+        prefs.getString("correction_$s", null)?.let { return it }
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith("correction_")) continue
+            val learned = key.removePrefix("correction_")
+            if (learned.isNotEmpty() && (s.contains(learned) || learned.contains(s))) {
+                return value as? String
+            }
+        }
+        return null
+    }
+
     /**
      * KHUD — Mika understands a typed order ITSELF, no Ghost needed.
      * He types "page check kar" / "pura room audit kar" and Mika runs it
@@ -188,6 +213,15 @@ class BridgeService : Service() {
             target = current
         }
         if (target.isBlank()) return false
+        // CODING: a coding request ("code: fix this", "is file me ye
+        // change kar", "ye code likh do") goes to Ghost as a coding task
+        // — Ghost does the coding and replies in Mika's chat.
+        if (t.startsWith("code") || t.contains("coding") || t.contains("code likh") ||
+            t.contains("code fix") || t.contains("code change") || t.contains("code kar")
+        ) {
+            sendCodeTask(context, text)
+            return true
+        }
         // FIRST: what Mika learned from Ghost's understanding (phrase ->
         // action). This is how it keeps learning and understanding more.
         val learnedAction = brainKnownPhrase(context, text)
@@ -214,6 +248,36 @@ class BridgeService : Service() {
             }
             else -> false
         }
+    }
+
+    /** Coding task for Ghost: he asks Mika to code ("code: fix this",
+     *  "is file me ye change kar"). Mika cannot code on the phone — the
+     *  code lives on GitHub / Ghost's machine. So Mika sends the coding
+     *  task to Ghost (commandId "code_task"), Ghost does the coding and
+     *  replies in Mika's chat with what was done. */
+    fun sendCodeTask(context: android.content.Context, text: String) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString("pending_phrase", text.trim()).apply()
+        val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+        val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
+        val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+        if (workerUrl.isBlank() || key.isBlank() || deviceId.isBlank()) return
+        Thread {
+            try {
+                val result = JSONObject().apply {
+                    put("key", key)
+                    put("deviceId", deviceId)
+                    put("commandId", "code_task")
+                    put("ok", true)
+                    put("message", text)
+                    put("screen", "")
+                    put("package", MikaAccessibilityService.currentPackage)
+                }
+                CommandClient.postJson(workerUrl, "/result", result)
+            } catch (e: Exception) {
+                // Network failure — user can retry sending.
+            }
+        }.start()
     }
 
     /** User typed a message for Ghost in Mika: send it to the Worker as a
@@ -388,6 +452,24 @@ class BridgeService : Service() {
                             val reply = text ?: ""
                             MainActivity.showChatReply(reply)
                             message = "chat reply shown"
+                        } else if (action == "correct") {
+                            // CORRECTION: Mika made a mistake (in coding or
+                            // anywhere), Ghost corrects it right there.
+                            // Text: "mistake -> right way" (or just the
+                            // right way, for the pending phrase). Mika
+                            // saves it and never repeats that mistake.
+                            val fix = text ?: ""
+                            val parts = fix.split("->", limit = 2)
+                            if (parts.size == 2) {
+                                brainLearnCorrection(this, parts[0], parts[1])
+                            } else {
+                                val pending = prefs.getString("pending_phrase", "") ?: ""
+                                if (pending.isNotBlank()) {
+                                    brainLearnCorrection(this, pending, fix)
+                                }
+                            }
+                            MainActivity.showChatReply("Seekh liya: $fix")
+                            message = "correction learned: $fix"
                         } else {
                             message = try {
                                 svc.execute(action, text, x, y, pkg, ms)
