@@ -972,6 +972,54 @@ object AutoAudit {
             report.append("  [seat test error: ${e.message}]\n")
         }
 
+        // ---- PHASE 1i. Room powers: own room vs other user's room ----
+        // Which functions are available in YOUR OWN room (owner powers) and
+        // which are available in ANOTHER user's room (guest powers)? How much
+        // power in each? Record both lists and the difference.
+        try {
+            val ownRoomPowers = mutableSetOf<String>()
+            val otherRoomPowers = mutableSetOf<String>()
+            // Own room (Mine > My room).
+            if (svc.tapText("Mine")) {
+                Thread.sleep(SETTLE_MS)
+                if (svc.tapText("My room") || svc.tapText("My Room")) {
+                    Thread.sleep(SETTLE_MS)
+                    for (c in clickables(svc)) ownRoomPowers.add(c.text)
+                    report.append("  [own room powers: ${ownRoomPowers.size} functions]\n")
+                    for (p in ownRoomPowers) report.append("    [own room: $p]\n")
+                    svc.goBack()
+                    Thread.sleep(1200)
+                } else {
+                    report.append("  [own room: 'My room' not found]\n")
+                }
+            }
+            // Other user's room (Mine > Recents > first room).
+            if (svc.tapText("Mine")) {
+                Thread.sleep(SETTLE_MS)
+                val items = clickables(svc)
+                val room = items.firstOrNull { it.text.isNotEmpty() && !isBlocked(it.text) }
+                if (room != null) {
+                    svc.tapXY(room.x, room.y)
+                    Thread.sleep(SETTLE_MS)
+                    for (c in clickables(svc)) otherRoomPowers.add(c.text)
+                    report.append("  [other room powers: ${otherRoomPowers.size} functions]\n")
+                    for (p in otherRoomPowers) report.append("    [other room: $p]\n")
+                    // Difference: owner-only vs guest-only functions.
+                    val ownerOnly = ownRoomPowers - otherRoomPowers
+                    val guestOnly = otherRoomPowers - ownRoomPowers
+                    report.append("  [powers only in OWN room (owner): ${ownerOnly.joinToString(", ")}]\n")
+                    report.append("  [powers only in OTHER room (guest): ${guestOnly.joinToString(", ")}]\n")
+                    changesObserved.add("room powers: own room ${ownRoomPowers.size} functions, other room ${otherRoomPowers.size} functions")
+                    svc.goBack()
+                    Thread.sleep(1200)
+                } else {
+                    report.append("  [other room: no room found to open]\n")
+                }
+            }
+        } catch (e: Exception) {
+            report.append("  [room powers test error: ${e.message}]\n")
+        }
+
         // ---- CHANGES OBSERVED — one clear list: this setting changed this ----
         report.append("=== CHANGES OBSERVED (what changed from what)\n")
         if (changesObserved.isEmpty()) {
