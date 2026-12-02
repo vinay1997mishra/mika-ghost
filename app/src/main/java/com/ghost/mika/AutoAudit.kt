@@ -1,5 +1,6 @@
 package com.ghost.mika
 
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -80,7 +81,25 @@ object AutoAudit {
         return "$v-$h (${x.toInt()},${y.toInt()})"
     }
 
-    data class FrameItem(val desc: String, val place: String, val size: String)
+    data class FrameItem(val desc: String, val place: String, val size: String, val x: Float, val y: Float)
+
+    /**
+     * Read the colour (hex, e.g. #FF8800) of one pixel from a screenshot
+     * Bitmap. The Accessibility API never gives colours, so the audit
+     * screenshots each screen and samples the centre pixel of every
+     * button, logo and frame — that is how the 100% report gets colours.
+     */
+    private fun sampleColor(bitmap: Bitmap?, x: Float, y: Float): String {
+        if (bitmap == null) return "colour unknown"
+        val px = x.toInt().coerceIn(0, bitmap.width - 1)
+        val py = y.toInt().coerceIn(0, bitmap.height - 1)
+        return try {
+            val pixel = bitmap.getPixel(px, py)
+            String.format("#%06X", pixel and 0xFFFFFF)
+        } catch (e: Exception) {
+            "colour unknown"
+        }
+    }
 
     /** Frames/images on the current screen — their place, size and any
      *  description/name, so the report notes every frame (its colour/design
@@ -106,7 +125,9 @@ object AutoAudit {
                         FrameItem(
                             desc.ifEmpty { "frame/image" },
                             positionName(r.centerX().toFloat(), r.centerY().toFloat(), sw, sh),
-                            "${r.width()}x${r.height()}"
+                            "${r.width()}x${r.height()}",
+                            r.centerX().toFloat(),
+                            r.centerY().toFloat()
                         )
                     )
                 }
@@ -318,9 +339,13 @@ object AutoAudit {
 
             var scrolls = 0
             while (running && steps < maxSteps && scrolls <= MAX_SCROLLS_PER_SCREEN) {
+                // Screenshot once per scroll position — the colour of every
+                // button, logo and frame is sampled from it (100% audit
+                // needs colours, and Accessibility never gives them).
+                val shot = svc.takeScreenshotBitmap()
                 val items = clickables(svc)
                 for (c in items) {
-                    report.append("  - ${c.text} [${c.place}]\n")
+                    report.append("  - ${c.text} [${c.place}] colour ${sampleColor(shot, c.x, c.y)}\n")
                     pageButtons.add(c.text.lowercase())
                 }
                 // Every setting on this screen, with its real ON/OFF state —
@@ -331,12 +356,14 @@ object AutoAudit {
                     pageSettings.add(s.text.lowercase())
                 }
                 // Frames/images on this screen — colour/design is in the
-                // frame's name/description where the app shows it.
+                // frame's name/description where the app shows it, plus the
+                // sampled colour from the screenshot.
                 val frames = framesAndImages(svc)
                 for (f in frames) {
-                    report.append("  [frame] ${f.desc} [${f.place}] size ${f.size}\n")
+                    report.append("  [frame] ${f.desc} [${f.place}] size ${f.size} colour ${sampleColor(shot, f.x, f.y)}\n")
                     pageFrames.add(f.desc.lowercase())
                 }
+                shot?.recycle()
                 // Small details: every other visible text on this screen
                 // (prices, counts, labels, descriptions) — even the smallest
                 // detail is recorded, nothing is skipped.
@@ -1039,11 +1066,13 @@ object AutoAudit {
                 val images = framesAndImages(svc)
                 val logo = images.firstOrNull()
                 report.append("  [store logo: ${logo ?: "no image found"}]\n")
-                // Buttons: every button with its text, place and size.
+                // Buttons: every button with its text, place and colour.
                 report.append("  [store buttons:]\n")
+                val storeShot = svc.takeScreenshotBitmap()
                 for (c in clickables(svc)) {
-                    report.append("    [store button '${c.text}' — ${positionName(c.x, c.y, c.w, c.h)} size ${c.w}x${c.h}]\n")
+                    report.append("    [store button '${c.text}' — ${c.place} colour ${sampleColor(storeShot, c.x, c.y)}]\n")
                 }
+                storeShot?.recycle()
                 svc.goBack()
                 Thread.sleep(1200)
             } else {

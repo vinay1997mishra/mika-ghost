@@ -3,9 +3,12 @@ package com.ghost.mika
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.CountDownLatch
@@ -288,6 +291,45 @@ class MikaAccessibilityService : AccessibilityService() {
 
     /** Public root for the AutoAudit crawler. */
     fun currentRootPublic(): AccessibilityNodeInfo? = currentRoot()
+
+    /**
+     * Take a screenshot of the current display and return it as a software
+     * Bitmap (so pixels can be read), or null if it fails. Used by the
+     * auto-audit to read the COLOUR of buttons, logos and frames — the
+     * Accessibility API never gives colours, so a screenshot is the only
+     * way to see them. Needs Android 11+ (API 30).
+     */
+    fun takeScreenshotBitmap(timeoutMs: Long = 5000): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val latch = CountDownLatch(1)
+        var result: Bitmap? = null
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = screenshot.bitmap
+                            result = hw.copy(Bitmap.Config.ARGB_8888, false)
+                            hw.recycle()
+                        } catch (e: Exception) {
+                            result = null
+                        }
+                        latch.countDown()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            return null
+        }
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        return result
+    }
 
     /** Public tap for the AutoAudit crawler. */
     fun tapXY(x: Float, y: Float): Boolean = tapAt(x, y)
