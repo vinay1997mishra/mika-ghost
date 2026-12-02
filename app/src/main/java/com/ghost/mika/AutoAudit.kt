@@ -80,6 +80,43 @@ object AutoAudit {
         return "$v-$h (${x.toInt()},${y.toInt()})"
     }
 
+    data class FrameItem(val desc: String, val place: String, val size: String)
+
+    /** Frames/images on the current screen — their place, size and any
+     *  description/name, so the report notes every frame (its colour/design
+     *  is in its name/description where the app shows it). */
+    private fun framesAndImages(svc: MikaAccessibilityService): List<FrameItem> {
+        val root = svc.currentRootPublic() ?: return emptyList()
+        val dm = svc.resources.displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
+        val out = mutableListOf<FrameItem>()
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null || out.size >= 50) return
+            val cls = node.className?.toString().orEmpty()
+            if (cls.contains("ImageView")) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0 &&
+                    r.right > 0 && r.left < sw && r.bottom > 0 && r.top < sh
+                ) {
+                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                        .ifEmpty { node.text?.toString()?.trim().orEmpty() }
+                    out.add(
+                        FrameItem(
+                            desc.ifEmpty { "frame/image" },
+                            positionName(r.centerX().toFloat(), r.centerY().toFloat(), sw, sh),
+                            "${r.width()}x${r.height()}"
+                        )
+                    )
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i))
+        }
+        walk(root)
+        return out
+    }
+
     /** Lines that appeared (+) or disappeared (-) between two screen dumps.
      *  Used to check what RELATED thing changed after a setting was changed. */
     private fun diffLines(before: String, after: String): List<String> {
@@ -261,6 +298,7 @@ object AutoAudit {
             val pageButtons = mutableSetOf<String>()
             val pageSettings = mutableSetOf<String>()
             val pageDetails = mutableSetOf<String>()
+            val pageFrames = mutableSetOf<String>()
 
             var scrolls = 0
             while (running && steps < maxSteps && scrolls <= MAX_SCROLLS_PER_SCREEN) {
@@ -275,6 +313,13 @@ object AutoAudit {
                 for (s in settings) {
                     report.append("  [setting] ${s.text}: ${if (s.checked) "ON" else "OFF"}\n")
                     pageSettings.add(s.text.lowercase())
+                }
+                // Frames/images on this screen — colour/design is in the
+                // frame's name/description where the app shows it.
+                val frames = framesAndImages(svc)
+                for (f in frames) {
+                    report.append("  [frame] ${f.desc} [${f.place}] size ${f.size}\n")
+                    pageFrames.add(f.desc.lowercase())
                 }
                 // Small details: every other visible text on this screen
                 // (prices, counts, labels, descriptions) — even the smallest
@@ -376,8 +421,8 @@ object AutoAudit {
             }
             // Page summary: what is in this page, how many buttons, how much
             // of what — so the report shows the count for every page.
-            val totalItems = pageButtons.size + pageSettings.size + pageDetails.size
-            report.append("    [page summary: ${pageButtons.size} buttons, ${pageSettings.size} settings, ${pageDetails.size} details — total $totalItems items]\n")
+            val totalItems = pageButtons.size + pageSettings.size + pageDetails.size + pageFrames.size
+            report.append("    [page summary: ${pageButtons.size} buttons, ${pageSettings.size} settings, ${pageDetails.size} details, ${pageFrames.size} frames/images — total $totalItems items]\n")
         }
 
         explore(0)
@@ -676,6 +721,55 @@ object AutoAudit {
             }
         } catch (e: Exception) {
             report.append("  [DP test error: ${e.message}]\n")
+        }
+
+        // ---- PHASE 1f. Entry: if there is an entry (vehicle entry), what is in it ----
+        try {
+            val inShop = svc.tapText("Shop") || svc.tapText("shop")
+            if (inShop) {
+                Thread.sleep(SETTLE_MS)
+                // Open the Entrance Show / Entry category.
+                val openedEntry = svc.tapText("Entrance Show") || svc.tapText("Entrance") ||
+                    svc.tapText("Entry") || svc.tapText("entry")
+                if (openedEntry) {
+                    Thread.sleep(SETTLE_MS)
+                    val items = clickables(svc)
+                    report.append("  [entry: Entrance category opened, ${items.size} items listed]\n")
+                    for (item in items.take(3)) {
+                        report.append("  [entry item: ${item.text}]\n")
+                    }
+                    // Open one entry item and play its demo if there is one.
+                    val first = items.firstOrNull { !isBlocked(it.text) }
+                    if (first != null) {
+                        svc.tapXY(first.x, first.y)
+                        Thread.sleep(SETTLE_MS)
+                        val demoBtn = svc.tapText("Demo") || svc.tapText("Preview") ||
+                            svc.tapText("Play") || svc.tapText("Try")
+                        if (demoBtn) {
+                            Thread.sleep(4000)
+                            val dump = svc.screenDump()
+                            val playing = dump.contains("Pause") || dump.contains("Playing") ||
+                                dump.contains("Stop")
+                            report.append("  [entry: demo played for '${first.text}', playing indicator: $playing]\n")
+                            changesObserved.add("entry: '${first.text}' demo played")
+                            svc.goBack()
+                            Thread.sleep(1200)
+                        } else {
+                            report.append("  [entry: '${first.text}' opened, no demo button found]\n")
+                        }
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    }
+                } else {
+                    report.append("  [entry: Entrance Show category not found in store]\n")
+                }
+                svc.goBack()
+                Thread.sleep(1200)
+            } else {
+                report.append("  [entry: 'Shop' not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [entry test error: ${e.message}]\n")
         }
 
         // ---- CHANGES OBSERVED — one clear list: this setting changed this ----
