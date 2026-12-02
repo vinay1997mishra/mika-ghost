@@ -47,18 +47,60 @@ class BridgeService : Service() {
     private var running = false
     private var workerThread: Thread? = null
 
-    /** Post the finished auto-audit report to the Worker as a /result. */
+    /**
+     * Post the finished auto-audit report to the Worker as /result posts —
+     * ONE PAGE's full data per post (commandId auto_audit_page_1, _2, ...),
+     * not one giant post. Each page's data arrives complete in a single
+     * post, so nothing is lost or truncated. A small summary post
+     * (auto_audit_report) with just the DONE line closes it.
+     */
     private fun postAuditReport(
         workerUrl: String, key: String, deviceId: String, report: String
+    ) {
+        val pages = splitPages(report)
+        pages.forEachIndexed { idx, page ->
+            postResult(
+                workerUrl, key, deviceId,
+                "auto_audit_page_${idx + 1}",
+                "auto-audit page ${idx + 1} of ${pages.size}",
+                page
+            )
+        }
+        val doneLine = report.lines().lastOrNull { it.startsWith("=== DONE:") }
+            ?: "auto-audit complete (${pages.size} pages)"
+        postResult(workerUrl, key, deviceId, "auto_audit_report", doneLine, doneLine)
+    }
+
+    /** Split a full audit report into per-page sections (each starts with
+     *  "=== SCREEN "). Text before the first screen (header) goes with
+     *  the first page; the interaction tests + DONE line stay with the
+     *  last section. */
+    private fun splitPages(report: String): List<String> {
+        val sections = mutableListOf<String>()
+        var current = StringBuilder()
+        for (line in report.lines()) {
+            if (line.startsWith("=== SCREEN ") && current.isNotEmpty()) {
+                sections.add(current.toString())
+                current = StringBuilder()
+            }
+            current.append(line).append("\n")
+        }
+        if (current.isNotEmpty()) sections.add(current.toString())
+        return sections
+    }
+
+    private fun postResult(
+        workerUrl: String, key: String, deviceId: String,
+        commandId: String, message: String, screen: String
     ) {
         try {
             val result = JSONObject().apply {
                 put("key", key)
                 put("deviceId", deviceId)
-                put("commandId", "auto_audit_report")
+                put("commandId", commandId)
                 put("ok", true)
-                put("message", "auto-audit complete")
-                put("screen", report)
+                put("message", message)
+                put("screen", screen)
                 put("package", MikaAccessibilityService.currentPackage)
             }
             CommandClient.postJson(workerUrl, "/result", result)

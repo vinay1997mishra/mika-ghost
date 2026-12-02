@@ -325,6 +325,21 @@ object AutoAudit {
             val info = screenInfo(svc)
             report.append("=== SCREEN $screens (depth $depth): $title\n")
             report.append("    [page: ${info.type} | size: ${info.size} | place: ${info.position}]\n")
+            // Does this page close by itself, or does it stay open?
+            // Wait 3s without touching anything: if the page changed or
+            // went away on its own, it auto-closes; if it is still the
+            // same page, it stays open until the user closes it.
+            Thread.sleep(3000)
+            val afterWaitDump = svc.screenDump()
+            val afterWaitTitle = screenTitle(afterWaitDump)
+            if (!afterWaitDump.startsWith("package=$targetPkg") || afterWaitTitle != title) {
+                report.append("    [page: CLOSES BY ITSELF (auto-close)]\n")
+                // The page went away on its own — do not explore the screen
+                // that replaced it from here; the caller handles it.
+                return
+            } else {
+                report.append("    [page: STAYS OPEN]\n")
+            }
 
             // Everything tried on THIS screen (across all scroll positions),
             // so a function is never tapped twice and nothing is missed.
