@@ -928,6 +928,50 @@ object AutoAudit {
             report.append("  [other room test error: ${e.message}]\n")
         }
 
+        // ---- PHASE 1h. Seat: take a seat in the room, check everything, leave ----
+        try {
+            if (svc.tapText("Mine")) {
+                Thread.sleep(SETTLE_MS)
+                val items = clickables(svc)
+                val room = items.firstOrNull { it.text.isNotEmpty() && !isBlocked(it.text) }
+                if (room != null) {
+                    svc.tapXY(room.x, room.y)
+                    Thread.sleep(SETTLE_MS)
+                    // Find an empty seat (often shows "+" or is empty) and take it.
+                    val seatTaken = svc.tapText("+") || svc.tapText("Take seat") ||
+                        svc.tapText("Join seat") || svc.tapText("Sit")
+                    if (seatTaken) {
+                        Thread.sleep(SETTLE_MS)
+                        val seatDump = svc.screenDump()
+                        // What changed after taking the seat? Mic button? Seat state?
+                        val micShown = seatDump.contains("Mic", ignoreCase = true) ||
+                            seatDump.contains("Mute", ignoreCase = true) ||
+                            seatDump.contains("Unmute", ignoreCase = true)
+                        val onSeat = seatDump.contains("Leave seat", ignoreCase = true) ||
+                            seatDump.contains("Leave Seat", ignoreCase = true) ||
+                            seatDump.contains("Exit seat", ignoreCase = true)
+                        report.append("  [seat: took a seat, mic shown: $micShown, leave-seat option shown: $onSeat]\n")
+                        changesObserved.add("seat: took a seat in the room, mic shown: $micShown")
+                        // Leave the seat to restore.
+                        val left = svc.tapText("Leave seat") || svc.tapText("Leave Seat") ||
+                            svc.tapText("Exit seat") || svc.tapText("Leave")
+                        Thread.sleep(1500)
+                        report.append("  [seat: left the seat: $left — restored]\n")
+                    } else {
+                        report.append("  [seat: no empty seat / take-seat button found]\n")
+                    }
+                    svc.goBack()
+                    Thread.sleep(1200)
+                } else {
+                    report.append("  [seat: no room found to open]\n")
+                }
+            } else {
+                report.append("  [seat: 'Mine' tab not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [seat test error: ${e.message}]\n")
+        }
+
         // ---- CHANGES OBSERVED — one clear list: this setting changed this ----
         report.append("=== CHANGES OBSERVED (what changed from what)\n")
         if (changesObserved.isEmpty()) {
