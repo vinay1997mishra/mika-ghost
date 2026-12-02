@@ -1009,6 +1009,15 @@ object AutoAudit {
                     val guestOnly = otherRoomPowers - ownRoomPowers
                     report.append("  [powers only in OWN room (owner): ${ownerOnly.joinToString(", ")}]\n")
                     report.append("  [powers only in OTHER room (guest): ${guestOnly.joinToString(", ")}]\n")
+                    // What can the user CHANGE in their own room?
+                    val changeWords = listOf("change", "edit", "set", "lock", "unlock", "mute", "kick", "remove", "manage", "setting", "update")
+                    val changeable = ownRoomPowers.filter { p ->
+                        changeWords.any { p.lowercase().contains(it) }
+                    }
+                    report.append("  [what user CAN CHANGE in own room: ${if (changeable.isEmpty()) "none found" else changeable.joinToString(", ")}]\n")
+                    // What SHOWS in the other room, and what does NOT show?
+                    report.append("  [what SHOWS in other room: ${otherRoomPowers.joinToString(", ")}]\n")
+                    report.append("  [what does NOT SHOW in other room: ${if (ownerOnly.isEmpty()) "nothing missing" else ownerOnly.joinToString(", ")}]\n")
                     changesObserved.add("room powers: own room ${ownRoomPowers.size} functions, other room ${otherRoomPowers.size} functions")
                     svc.goBack()
                     Thread.sleep(1200)
