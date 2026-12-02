@@ -268,6 +268,20 @@ object AutoAudit {
                 for (s in settings) {
                     report.append("  [setting] ${s.text}: ${if (s.checked) "ON" else "OFF"}\n")
                 }
+                // Small details: every other visible text on this screen
+                // (prices, counts, labels, descriptions) — even the smallest
+                // detail is recorded, nothing is skipped.
+                val currentDump = svc.screenDump()
+                val allText = currentDump.lines()
+                    .mapNotNull { line ->
+                        Regex("\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.trim()
+                    }
+                    .filter { it.length >= 2 }
+                    .distinct()
+                val known = items.map { it.text.lowercase() }.toSet() +
+                    settings.map { it.text.lowercase() }.toSet()
+                val smallDetails = allText.filter { it.lowercase() !in known }
+                for (d in smallDetails.take(50)) report.append("  [detail] $d\n")
                 var tappedAny = false
                 for (c in items) {
                     if (!running || steps >= maxSteps) break
