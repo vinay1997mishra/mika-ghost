@@ -307,11 +307,29 @@ object AutoAudit {
         val out = mutableListOf<Clickable>()
         fun onScreen(r: Rect): Boolean =
             r.right > 0 && r.left < sw && r.bottom > 0 && r.top < sh
+        // First non-empty text/description anywhere below this node.
+        // Room cards, tabs and nav items keep their text in child views,
+        // not on the clickable container itself — without this, the
+        // crawler sees almost nothing to tap (v7 found only 2 buttons
+        // on the Mine tab and stopped on one page).
+        fun descendantText(node: AccessibilityNodeInfo?): String {
+            if (node == null) return ""
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                val t = child.text?.toString()?.trim().orEmpty()
+                if (t.isNotEmpty()) return t
+                val d = child.contentDescription?.toString()?.trim().orEmpty()
+                if (d.isNotEmpty()) return d
+                val deeper = descendantText(child)
+                if (deeper.isNotEmpty()) return deeper
+            }
+            return ""
+        }
         fun walk(node: AccessibilityNodeInfo?) {
             if (node == null || out.size >= 200) return
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val label = if (text.isNotEmpty()) text else desc
+            var label = if (text.isNotEmpty()) text else desc
             val cls = node.className?.toString()?.substringAfterLast('.').orEmpty()
             val r = Rect()
             node.getBoundsInScreen(r)
@@ -322,10 +340,11 @@ object AutoAudit {
             if (node.isClickable && !node.isEditable && !node.isCheckable &&
                 onScreen(r) && r.width() > 0 && r.height() > 0
             ) {
+                if (label.isEmpty()) label = descendantText(node)
                 if (label.isEmpty()) {
-                    // Icon-only button — no text, no description. Mika
-                    // cannot tell what it does, so it is NOT tapped and
-                    // is listed as NOT UNDERSTOOD.
+                    // Icon-only button — no text, no description, not even
+                    // in its children. Mika cannot tell what it does, so
+                    // it is NOT tapped and is listed as NOT UNDERSTOOD.
                     unlabelled.add("${cls.ifEmpty { "icon" }} at (${r.centerX()},${r.centerY()})")
                 } else {
                     val cx = r.centerX().toFloat()
