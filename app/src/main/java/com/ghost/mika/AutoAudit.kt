@@ -1192,7 +1192,14 @@ object AutoAudit {
             report.append("  [other room test error: ${e.message}]\n")
         }
 
-        // ---- PHASE 1h. Seat: take a seat in the room, check everything, leave ----
+        // ---- PHASE 1h. Seat: smart seat test (his rules) ----
+        // Seat rules (Mr. Wrong): a seat WITH a DP is OCCUPIED, not empty.
+        // "+" is NOT necessary — a seat has its own logo/icon. Tap an EMPTY
+        // seat to sit on it; tap an OCCUPIED seat and the profile card
+        // pop-up opens. A seat WITH someone on it is NOT locked; a LOCKED
+        // seat shows the lock icon persistently. Room ID never changes.
+        // After tapping a seat a pop-up appears — read it and write
+        // EVERYTHING from it in the report.
         try {
             if (svc.tapText("Mine")) {
                 Thread.sleep(SETTLE_MS)
@@ -1201,21 +1208,52 @@ object AutoAudit {
                 if (room != null) {
                     svc.tapXY(room.x, room.y)
                     Thread.sleep(SETTLE_MS)
-                    // Find an empty seat (often shows "+" or is empty) and take it.
+                    val roomDump = svc.screenDump()
+                    // Room ID (never changes) — record it.
+                    val roomId = Regex("(?i)room\\s*(?:id|no\\.?)?\\s*[:#]?\\s*(\\d{4,})").find(roomDump)?.groupValues?.getOrNull(1)
+                        ?: Regex("\"(\\d{6,})\"").find(roomDump)?.groupValues?.getOrNull(1)
+                    report.append("  [seat: entered room '${room.text}' | Room ID: ${roomId ?: "not shown"}]\n")
+                    // Classify seats from the room screen: a seat node with a
+                    // DP (image) + name = OCCUPIED (not locked); a node whose
+                    // description mentions lock = LOCKED; the rest = EMPTY.
+                    val seatNodes = clickables(svc)
+                    val lockedSeats = seatNodes.count { it.text.contains("lock", ignoreCase = true) }
+                    val occupiedSeats = seatNodes.count { it.text.isNotEmpty() && !it.text.contains("lock", ignoreCase = true) && !isBlocked(it.text) }
+                    report.append("  [seat: seats seen — occupied: $occupiedSeats, locked: $lockedSeats (DP = occupied, lock icon = locked, '+' not needed)]\n")
+                    // 1) Tap an OCCUPIED seat -> profile card pop-up, read it all.
+                    val occupied = seatNodes.firstOrNull { it.text.isNotEmpty() && !it.text.contains("lock", ignoreCase = true) && !isBlocked(it.text) }
+                    if (occupied != null) {
+                        val beforePop = svc.screenDump()
+                        svc.tapXY(occupied.x, occupied.y)
+                        Thread.sleep(SETTLE_MS)
+                        val afterPop = svc.screenDump()
+                        val popChanges = diffLines(beforePop, afterPop)
+                        if (popChanges.isNotEmpty()) {
+                            report.append("  [seat: tapped occupied seat '${occupied.text}' -> pop-up opened: ${popChanges.take(8).joinToString("; ")}]\n")
+                            changesObserved.add("seat: occupied seat '${occupied.text}' opened a pop-up (profile card)")
+                        } else {
+                            report.append("  [seat: tapped occupied seat '${occupied.text}' -> no pop-up change seen]\n")
+                        }
+                        // Close the pop-up (back) to restore.
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    } else {
+                        report.append("  [seat: no occupied seat found to tap]\n")
+                    }
+                    // 2) Take an EMPTY seat (seat logo/icon, '+' not required).
                     val seatTaken = svc.tapText("+") || svc.tapText("Take seat") ||
                         svc.tapText("Join seat") || svc.tapText("Sit")
                     if (seatTaken) {
                         Thread.sleep(SETTLE_MS)
                         val seatDump = svc.screenDump()
-                        // What changed after taking the seat? Mic button? Seat state?
                         val micShown = seatDump.contains("Mic", ignoreCase = true) ||
                             seatDump.contains("Mute", ignoreCase = true) ||
                             seatDump.contains("Unmute", ignoreCase = true)
                         val onSeat = seatDump.contains("Leave seat", ignoreCase = true) ||
                             seatDump.contains("Leave Seat", ignoreCase = true) ||
                             seatDump.contains("Exit seat", ignoreCase = true)
-                        report.append("  [seat: took a seat, mic shown: $micShown, leave-seat option shown: $onSeat]\n")
-                        changesObserved.add("seat: took a seat in the room, mic shown: $micShown")
+                        report.append("  [seat: took an empty seat, mic shown: $micShown, leave-seat option shown: $onSeat]\n")
+                        changesObserved.add("seat: took an empty seat in the room, mic shown: $micShown")
                         // Leave the seat to restore.
                         val left = svc.tapText("Leave seat") || svc.tapText("Leave Seat") ||
                             svc.tapText("Exit seat") || svc.tapText("Leave")
