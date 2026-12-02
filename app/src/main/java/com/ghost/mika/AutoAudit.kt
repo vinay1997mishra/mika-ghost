@@ -117,6 +117,22 @@ object AutoAudit {
         return out
     }
 
+    /** Parse (text -> rect) from a screen dump, to track how elements move
+     *  during an entry (camera action: pan/zoom). */
+    private fun elementRects(dump: String): Map<String, Rect> {
+        val map = mutableMapOf<String, Rect>()
+        val regex = Regex("\"([^\"]+)\"[^@]*@(\\d+),(\\d+) (\\d+)x(\\d+)")
+        for (m in regex.findAll(dump)) {
+            val text = m.groupValues[1]
+            val left = m.groupValues[2].toIntOrNull() ?: continue
+            val top = m.groupValues[3].toIntOrNull() ?: continue
+            val w = m.groupValues[4].toIntOrNull() ?: continue
+            val h = m.groupValues[5].toIntOrNull() ?: continue
+            map[text] = Rect(left, top, left + w, top + h)
+        }
+        return map
+    }
+
     /** Lines that appeared (+) or disappeared (-) between two screen dumps.
      *  Used to check what RELATED thing changed after a setting was changed. */
     private fun diffLines(before: String, after: String): List<String> {
@@ -765,6 +781,54 @@ object AutoAudit {
                                 for (line in frameDiffs.take(8)) report.append("    $line\n")
                             } else {
                                 report.append("  [entry motion during playback: no text change seen]\n")
+                            }
+                            // Camera action: compare element positions across
+                            // playback frames — if things moved or resized,
+                            // the camera panned/zoomed (or the element moved).
+                            val rects0 = elementRects(entryFrames[0])
+                            val rects2 = elementRects(entryFrames[2])
+                            val moved = mutableListOf<String>()
+                            for ((text, r0) in rects0) {
+                                val r2 = rects2[text] ?: continue
+                                if (r0.left != r2.left || r0.top != r2.top ||
+                                    r0.width() != r2.width() || r0.height() != r2.height()
+                                ) {
+                                    moved.add("'$text': (${r0.left},${r0.top} ${r0.width()}x${r0.height()}) -> (${r2.left},${r2.top} ${r2.width()}x${r2.height()})")
+                                }
+                            }
+                            if (moved.isNotEmpty()) {
+                                report.append("  [camera action during entry:]\n")
+                                for (m in moved.take(8)) report.append("    $m\n")
+                            } else {
+                                report.append("  [camera action during entry: no element moved/resized]\n")
+                            }
+                            // Animation type: classify HOW things moved —
+                            // slide, zoom, fade in/out, pop.
+                            val rects1 = elementRects(entryFrames[1])
+                            val animKinds = mutableSetOf<String>()
+                            for ((text, r0) in rects0) {
+                                val r2 = rects2[text]
+                                if (r2 == null) {
+                                    animKinds.add("fade out ('$text' disappeared)")
+                                    continue
+                                }
+                                val dx = r2.left - r0.left
+                                val dy = r2.top - r0.top
+                                val dw = r2.width() - r0.width()
+                                val dh = r2.height() - r0.height()
+                                if (dw > 10 || dh > 10) animKinds.add("zoom in ('$text' grew)")
+                                if (dw < -10 || dh < -10) animKinds.add("zoom out ('$text' shrank)")
+                                if (dx != 0 && dy == 0) animKinds.add("slide horizontal ('$text' moved ${if (dx > 0) "right" else "left"})")
+                                if (dy != 0 && dx == 0) animKinds.add("slide vertical ('$text' moved ${if (dy > 0) "down" else "up"})")
+                                if (dx != 0 && dy != 0) animKinds.add("diagonal move ('$text')")
+                            }
+                            for ((text, _) in rects2) {
+                                if (text !in rects0) animKinds.add("fade/pop in ('$text' appeared)")
+                            }
+                            if (animKinds.isNotEmpty()) {
+                                report.append("  [animation: ${animKinds.joinToString("; ")}]\n")
+                            } else {
+                                report.append("  [animation: no movement detected]\n")
                             }
                             // Speed shown? Look for speed/number text.
                             val allEntryText = entryFrames.joinToString(" ")
