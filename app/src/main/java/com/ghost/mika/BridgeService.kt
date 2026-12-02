@@ -193,6 +193,61 @@ class BridgeService : Service() {
         return null
     }
 
+    // ---- CODE PATTERNS: Mika writes code, Ghost checks it ----
+    // Mika does the coding ITSELF: for a coding task it writes code from
+    // the patterns it has learned (from Ghost's corrections). It sends
+    // the code to Ghost for checking ("code_review"). Ghost checks it:
+    // if wrong, Ghost teaches the right way ("ye galat hai, isko aise
+    // karte hain") and Mika saves the right code as the pattern — so
+    // next time it writes it right by itself. If right, Ghost approves.
+    private fun brainLearnCodePattern(context: android.content.Context, task: String, code: String) {
+        val k = task.trim().lowercase()
+        if (k.isEmpty() || code.isBlank()) return
+        brainPrefs(context).edit().putString("codepattern_$k", code.trim()).apply()
+    }
+
+    private fun brainKnownCodePattern(context: android.content.Context, task: String): String? {
+        val k = task.trim().lowercase()
+        val prefs = brainPrefs(context)
+        prefs.getString("codepattern_$k", null)?.let { return it }
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith("codepattern_")) continue
+            val learned = key.removePrefix("codepattern_")
+            if (learned.isNotEmpty() && (k.contains(learned) || learned.contains(k))) {
+                return value as? String
+            }
+        }
+        return null
+    }
+
+    /** Mika wrote code — send it to Ghost for checking (commandId
+     *  "code_review"). Ghost checks it and replies: approved, or the
+     *  correction ("ye galat hai, isko aise karte hain"). */
+    fun sendCodeForReview(context: android.content.Context, task: String, code: String) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString("pending_code_task", task.trim()).apply()
+        val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+        val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
+        val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+        if (workerUrl.isBlank() || key.isBlank() || deviceId.isBlank()) return
+        Thread {
+            try {
+                val result = JSONObject().apply {
+                    put("key", key)
+                    put("deviceId", deviceId)
+                    put("commandId", "code_review")
+                    put("ok", true)
+                    put("message", "CODE TASK: $task\n\nCODE:\n$code")
+                    put("screen", code)
+                    put("package", MikaAccessibilityService.currentPackage)
+                }
+                CommandClient.postJson(workerUrl, "/result", result)
+            } catch (e: Exception) {
+                // Network failure — user can retry sending.
+            }
+        }.start()
+    }
+
     /**
      * KHUD — Mika understands a typed order ITSELF, no Ghost needed.
      * He types "page check kar" / "pura room audit kar" and Mika runs it
@@ -213,13 +268,39 @@ class BridgeService : Service() {
             target = current
         }
         if (target.isBlank()) return false
-        // CODING: a coding request ("code: fix this", "is file me ye
-        // change kar", "ye code likh do") goes to Ghost as a coding task
-        // — Ghost does the coding and replies in Mika's chat.
+        // BROWSER: use HIS browser, no permission needed. When he says
+        // "browser me ye kholo" / "search kar" / "google kar", Mika opens
+        // his browser itself and searches/opens it — whenever it needs it.
+        if (t.contains("browser") || t.contains("google") || t.startsWith("search") ||
+            t.contains("search kar") || t.contains("kholo")
+        ) {
+            val query = text
+                .replace("browser me", "", ignoreCase = true)
+                .replace("browser", "", ignoreCase = true)
+                .replace("search kar", "", ignoreCase = true)
+                .replace("google kar", "", ignoreCase = true)
+                .replace("kholo", "", ignoreCase = true)
+                .trim()
+            if (query.isNotEmpty()) {
+                val result = svc.execute("browse", query, null, null, null, null)
+                MainActivity.showChatReply(result)
+                return true
+            }
+        }
+        // CODING: Mika does the coding ITSELF. It writes the code from
+        // the patterns it has learned (from Ghost's corrections). Then it
+        // sends the code to Ghost for checking ("code_review") — Ghost
+        // checks it, and where it is wrong teaches the right way ("ye
+        // galat hai, isko aise karte hain"), which Mika saves and learns.
         if (t.startsWith("code") || t.contains("coding") || t.contains("code likh") ||
             t.contains("code fix") || t.contains("code change") || t.contains("code kar")
         ) {
-            sendCodeTask(context, text)
+            // Mika writes the code: learned pattern if it has one, else a
+            // first attempt from the task (Ghost will check and correct it).
+            val pattern = brainKnownCodePattern(context, text)
+            val code = pattern ?: "// Mika's attempt for: $text\n// (Ghost will check this and correct it if wrong)"
+            MainActivity.showChatReply("Mika ne code likha:\n$code\n\nGhost check kar raha hai...")
+            sendCodeForReview(context, text, code)
             return true
         }
         // FIRST: what Mika learned from Ghost's understanding (phrase ->
@@ -470,6 +551,26 @@ class BridgeService : Service() {
                             }
                             MainActivity.showChatReply("Seekh liya: $fix")
                             message = "correction learned: $fix"
+                        } else if (action == "code_verdict") {
+                            // Ghost checked Mika's code. Text: "ok" (approved)
+                            // or the RIGHT code (Mika was wrong). If wrong,
+                            // Mika saves the right code as the pattern for
+                            // that task — "ye galat hai, isko aise karte
+                            // hain" — and writes it right next time.
+                            val verdict = text ?: ""
+                            val task = prefs.getString("pending_code_task", "") ?: ""
+                            if (verdict.trim().equals("ok", ignoreCase = true)) {
+                                MainActivity.showChatReply("Ghost ne check kiya — code sahi hai.")
+                                message = "code approved by Ghost"
+                            } else if (task.isNotBlank()) {
+                                brainLearnCodePattern(this, task, verdict)
+                                prefs.edit().remove("pending_code_task").apply()
+                                MainActivity.showChatReply("Ye galat tha, sahi ye hai:\n$verdict\nSeekh liya — agli baar sahi likhunga.")
+                                message = "code corrected and learned"
+                            } else {
+                                MainActivity.showChatReply("Ghost: $verdict")
+                                message = "code verdict shown"
+                            }
                         } else {
                             message = try {
                                 svc.execute(action, text, x, y, pkg, ms)

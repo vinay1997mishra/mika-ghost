@@ -475,6 +475,32 @@ class MikaAccessibilityService : AccessibilityService() {
                 } catch (e: Exception) { "?" }
                 "app: $label ($pkg) v$version"
             }
+            // ---- Browser: use HIS browser, no permission needed ----
+            // Mika uses his browser (Chrome) whenever it needs it — to
+            // search the web, open a page, look something up — without
+            // asking him each time (his order: "Browser mera use kare,
+            // bina meri permission ke jab bhi isko jarurt ho").
+            "browse" -> if (!text.isNullOrEmpty()) {
+                val url = if (text.startsWith("http://") || text.startsWith("https://")) {
+                    text
+                } else if (text.contains(".") && !text.contains(" ")) {
+                    "https://$text"
+                } else {
+                    // Search query -> Google search in his browser.
+                    "https://www.google.com/search?q=" +
+                        java.net.URLEncoder.encode(text, "UTF-8")
+                }
+                try {
+                    val intent = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(url)
+                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    startActivity(intent)
+                    "browser me khola: $url"
+                } catch (e: Exception) {
+                    "browser khol nahi paya: ${e.message}"
+                }
+            } else "browse needs a URL or search text"
             "stop_audit" -> {
                 AutoAudit.stop()
                 "auto-audit stopped"
