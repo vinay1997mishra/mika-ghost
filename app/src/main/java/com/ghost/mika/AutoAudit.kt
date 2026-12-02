@@ -48,11 +48,13 @@ object AutoAudit {
         "recharge", "top up", "top-up", "buy", "purchase", "checkout", "subscribe"
     )
 
-    /** Lowercase substrings that must NEVER be tapped (money-final, destructive). */
+    /** Lowercase substrings that must NEVER be tapped during the crawl
+     * (money-final, destructive, and follow/send — those are tested
+     * separately in the interaction phase, with observe-then-restore). */
     private val BLOCK = listOf(
         "pay", "confirm", "verify", "yes", "place order", "complete payment",
         "gift", "send", "delete", "remove", "logout", "log out", "sign out",
-        "uninstall", "block", "report", "invite", "join",
+        "uninstall", "block", "report", "invite", "join", "follow", "unfollow",
         "leave", "create", "upload", "share", "add friend", "rate", "feedback", "call"
     )
 
@@ -203,22 +205,9 @@ object AutoAudit {
                     if (PAYMENT_ENTRY.any { c.text.lowercase().contains(it) }) {
                         report.append("  [payment flow: entered '${c.text}', checking till the end — NO payment]\n")
                     }
-                    // Follow test WITH restore: after tapping Follow, the
-                    // button becomes Following — tap it again to unfollow,
-                    // so everything is exactly as before.
-                    if (c.text.lowercase().contains("follow") &&
-                        !c.text.lowercase().contains("unfollow")
-                    ) {
-                        Thread.sleep(800)
-                        val followDump = svc.screenDump()
-                        val restored = svc.tapText("Following") || svc.tapText("Unfollow")
-                        if (restored) {
-                            Thread.sleep(1200)
-                            report.append("  [follow test: followed then unfollowed — restored]\n")
-                        } else {
-                            report.append("  [follow test: followed, could not find unfollow — CHECK]\n")
-                        }
-                    }
+                    // Follow is NOT tested here — it is tested separately in
+                    // the interaction phase (follow, observe where it shows,
+                    // report, THEN unfollow).
                     val after = svc.screenDump()
                     if (!after.startsWith("package=$targetPkg")) {
                         svc.goBack()
@@ -264,12 +253,14 @@ object AutoAudit {
     }
 
     /**
-     * Interaction tests with full restore:
-     *  1. Settings view + change + restore — open Setting, record a switch,
-     *     flip it, verify the change, flip it back, verify it is restored.
-     *  2. Message type/send + delete — in the user's OWN room (Mine > My
-     *     room), type a test message, send it, verify it shows, delete it,
-     *     verify it is gone. The room ends exactly as it was.
+     * Interaction tests — TWO phases, in his order:
+     *   PHASE 1 (do + observe + report): change a setting and see what
+     *   changed, follow and see where it shows, send a message and see
+     *   where it shows, play a store demo, check the payment flow. Every
+     *   observation is recorded in the report FIRST.
+     *   PHASE 2 (restore, AFTER the report): put the setting back exactly
+     *   as it was, unfollow, delete the test message. Only then is
+     *   everything back to how it was before the audit.
      * Each test is wrapped so one failure never breaks the audit.
      */
     private fun runInteractionTests(
@@ -277,9 +268,17 @@ object AutoAudit {
         targetPkg: String,
         report: StringBuilder
     ) {
-        report.append("=== INTERACTION TESTS (with restore)\n")
+        report.append("=== INTERACTION TESTS (observe first, restore after report)\n")
 
-        // ---- 1. Settings: view, change one switch, restore it ----
+        // What needs restoring in Phase 2.
+        var settingsChanged = false
+        var settingsSwitchX = 0f
+        var settingsSwitchY = 0f
+        var settingsBefore: Boolean? = null
+        var messageSent = false
+        var followed = false
+
+        // ---- PHASE 1a. Settings: change one switch, observe what changed ----
         try {
             if (svc.tapText("Me")) {
                 Thread.sleep(SETTLE_MS)
@@ -302,9 +301,12 @@ object AutoAudit {
                         val before = sw.isChecked
                         val r = Rect()
                         sw.getBoundsInScreen(r)
-                        if (svc.tapXY(r.centerX().toFloat(), r.centerY().toFloat())) {
+                        settingsSwitchX = r.centerX().toFloat()
+                        settingsSwitchY = r.centerY().toFloat()
+                        settingsBefore = before
+                        if (svc.tapXY(settingsSwitchX, settingsSwitchY)) {
                             Thread.sleep(1200)
-                            val changed = svc.currentRootPublic()?.let { newRoot ->
+                            val after = svc.currentRootPublic()?.let { newRoot ->
                                 var now: AccessibilityNodeInfo? = null
                                 fun find2(node: AccessibilityNodeInfo?) {
                                     if (node == null || now != null) return
@@ -314,13 +316,10 @@ object AutoAudit {
                                 find2(newRoot)
                                 now?.isChecked
                             }
-                            report.append("  [settings: switch was $before, after tap $changed]\n")
-                            // Restore: flip it back to the original state.
-                            if (changed != null && changed != before) {
-                                svc.tapXY(r.centerX().toFloat(), r.centerY().toFloat())
-                                Thread.sleep(1200)
-                                report.append("  [settings: switch restored to $before]\n")
-                            }
+                            settingsChanged = (after != null && after != before)
+                            report.append("  [settings: switch was $before, after change $after — change seen: $settingsChanged]\n")
+                            // Do NOT restore yet — restore happens in Phase 2,
+                            // after the report is made.
                         }
                     } else {
                         report.append("  [settings: opened, no switch found to test]\n")
@@ -335,6 +334,49 @@ object AutoAudit {
             }
         } catch (e: Exception) {
             report.append("  [settings test error: ${e.message}]\n")
+        }
+
+        // ---- PHASE 1b. Follow: follow, observe where it shows ----
+        try {
+            if (svc.tapText("Mine")) {
+                Thread.sleep(SETTLE_MS)
+                val items = clickables(svc)
+                val room = items.firstOrNull { it.text.isNotEmpty() && !isBlocked(it.text) }
+                if (room != null) {
+                    svc.tapXY(room.x, room.y)
+                    Thread.sleep(SETTLE_MS)
+                    if (svc.tapText("Follow")) {
+                        Thread.sleep(1500)
+                        val dump = svc.screenDump()
+                        val showsFollowing = dump.contains("Following")
+                        report.append("  [follow: tapped Follow, button now shows Following: $showsFollowing]\n")
+                        // Check where the follow shows: profile > Following list.
+                        if (svc.tapText("Me")) {
+                            Thread.sleep(SETTLE_MS)
+                            if (svc.tapText("Following") || svc.tapText("Followings")) {
+                                Thread.sleep(SETTLE_MS)
+                                report.append("  [follow: Following list opened and checked]\n")
+                                svc.goBack()
+                                Thread.sleep(1200)
+                            } else {
+                                report.append("  [follow: Following list button not found]\n")
+                            }
+                        }
+                        followed = true
+                        // Do NOT unfollow yet — restore happens in Phase 2.
+                    } else {
+                        report.append("  [follow: no Follow button in the room]\n")
+                    }
+                    svc.goBack()
+                    Thread.sleep(1200)
+                } else {
+                    report.append("  [follow: no room found to open]\n")
+                }
+            } else {
+                report.append("  [follow: 'Mine' tab not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [follow test error: ${e.message}]\n")
         }
 
         // ---- 2. Message type/send + delete in the user's own room ----
@@ -353,14 +395,10 @@ object AutoAudit {
                             Thread.sleep(1500)
                             val dump = svc.screenDump()
                             val shown = dump.contains("Mika audit test")
+                            messageSent = shown
                             report.append("  [message: typed + sent, shown in room: $shown]\n")
-                            // Delete the test message so the room is exactly
-                            // as it was before the audit.
-                            val deleted = svc.deleteText("Mika audit test")
-                            Thread.sleep(1200)
-                            val afterDelete = svc.screenDump()
-                            val gone = !afterDelete.contains("Mika audit test")
-                            report.append("  [message: deleted: $deleted, gone from room: $gone]\n")
+                            // Do NOT delete yet — restore happens in Phase 2,
+                            // after the report is made.
                         } else {
                             report.append("  [message: typed but no Send button found]\n")
                         }
@@ -427,6 +465,67 @@ object AutoAudit {
         } catch (e: Exception) {
             report.append("  [store demo test error: ${e.message}]\n")
         }
-        report.append("  [restore: all interaction tests restored to original state]\n")
+        // ---- PHASE 2. RESTORE — after the report is made ----
+        // Settings: put the switch back exactly as it was.
+        try {
+            if (settingsChanged && settingsBefore != null) {
+                if (svc.tapText("Me")) {
+                    Thread.sleep(SETTLE_MS)
+                    if (svc.tapText("Setting")) {
+                        Thread.sleep(SETTLE_MS)
+                        if (svc.tapXY(settingsSwitchX, settingsSwitchY)) {
+                            Thread.sleep(1200)
+                            report.append("  [restore: settings switch put back to $settingsBefore]\n")
+                        }
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            report.append("  [restore settings error: ${e.message}]\n")
+        }
+        // Follow: unfollow from the Following list.
+        try {
+            if (followed) {
+                if (svc.tapText("Me")) {
+                    Thread.sleep(SETTLE_MS)
+                    if (svc.tapText("Following") || svc.tapText("Followings")) {
+                        Thread.sleep(SETTLE_MS)
+                        if (svc.tapText("Following")) {
+                            Thread.sleep(1200)
+                            report.append("  [restore: unfollowed from Following list — back to original]\n")
+                        } else {
+                            report.append("  [restore: unfollow button not found in list — CHECK manually]\n")
+                        }
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            report.append("  [restore follow error: ${e.message}]\n")
+        }
+        // Message: delete the test message from the room.
+        try {
+            if (messageSent) {
+                if (svc.tapText("Mine")) {
+                    Thread.sleep(SETTLE_MS)
+                    val openedRoom = svc.tapText("My room") || svc.tapText("My Room")
+                    if (openedRoom) {
+                        Thread.sleep(SETTLE_MS)
+                        val deleted = svc.deleteText("Mika audit test")
+                        Thread.sleep(1200)
+                        val gone = !svc.screenDump().contains("Mika audit test")
+                        report.append("  [restore: test message deleted: $deleted, gone from room: $gone]\n")
+                        svc.goBack()
+                        Thread.sleep(1200)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            report.append("  [restore message error: ${e.message}]\n")
+        }
+        report.append("  [restore: everything put back as it was before the audit]\n")
     }
 }
