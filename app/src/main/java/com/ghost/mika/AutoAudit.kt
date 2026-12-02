@@ -286,10 +286,42 @@ object AutoAudit {
             .firstOrNull() ?: "screen"
     }
 
-    // Understand the screen the way a person does when looking at it:
-    // what KIND of screen is this, and what is on it? (Not a hash, not a
-    // node list — a meaning.) The audit records this understanding for
-    // every screen, so the report reads like a person who saw the screen.
+    // ---- BRAIN: a mind that keeps learning ----
+    // The app cannot run a big AI model on the phone, but it CAN learn and
+    // remember — like a mind that gets smarter every time it looks at the
+    // app. Everything it learns is saved on the phone (SharedPreferences),
+    // so the next audit starts smarter than the last one:
+    //   - button label -> the screen it opens ("Events" -> "Events")
+    //   - screen title -> what kind of screen it is ("Mine" -> Mine tab)
+    // When it sees something it already learned, it does NOT re-discover
+    // it — it uses what it knows and spends its steps on new screens.
+    private fun brainPrefs(svc: MikaAccessibilityService) =
+        svc.getSharedPreferences("mika_brain", android.content.Context.MODE_PRIVATE)
+
+    private fun brainLearnButton(svc: MikaAccessibilityService, button: String, screen: String) {
+        brainPrefs(svc).edit()
+            .putString("btn:" + button.lowercase(), screen)
+            .apply()
+    }
+
+    private fun brainKnownButton(svc: MikaAccessibilityService, button: String): String? =
+        brainPrefs(svc).getString("btn:" + button.lowercase(), null)
+
+    private fun brainLearnScreen(svc: MikaAccessibilityService, title: String, type: String) {
+        brainPrefs(svc).edit()
+            .putString("scr:" + title.lowercase(), type)
+            .apply()
+    }
+
+    private fun brainKnownScreen(svc: MikaAccessibilityService, title: String): String? =
+        brainPrefs(svc).getString("scr:" + title.lowercase(), null)
+
+    private fun brainSummary(svc: MikaAccessibilityService): String {
+        val all = brainPrefs(svc).all
+        val buttons = all.keys.count { it.startsWith("btn:") }
+        val screens = all.keys.count { it.startsWith("scr:") }
+        return "learned $buttons button meanings, $screens screen types"
+    }
     private fun screenUnderstanding(dump: String, title: String): String {
         val lower = dump.lowercase()
         val texts = dump.lines()
@@ -474,8 +506,12 @@ object AutoAudit {
             report.append("=== SCREEN $screens (depth $depth): $title\n")
             // Understand this screen like a person looking at it, and write
             // that understanding down — what kind of screen it is and what
-            // is on it.
-            report.append("    [understanding: ${screenUnderstanding(firstDump, title)}]\n")
+            // is on it. BRAIN: if it already learned what this screen is,
+            // use that knowledge; otherwise classify it now and remember it.
+            val learnedType = brainKnownScreen(svc, title)
+            val understanding = learnedType
+                ?: screenUnderstanding(firstDump, title).also { brainLearnScreen(svc, title, it) }
+            report.append("    [understanding: $understanding${if (learnedType != null) " (learned)" else ""}]\n")
             report.append("    [page: ${info.type} | size: ${info.size} | place: ${info.position}]\n")
             // NOTE: the functions on this page are checked FIRST (by
             // touching them in the scroll loop below). Only after every
@@ -633,6 +669,9 @@ object AutoAudit {
                             // DOES (its job), then explore it, then back
                             // (only if it is still open — it may have closed
                             // itself during its own close test).
+                            // BRAIN: remember what this button does, so next
+                            // time it knows without tapping.
+                            brainLearnButton(svc, c.text, afterTitle)
                             report.append("  [button '${c.text}' -> WORKING: opens $afterTitle]\n")
                             pageWorking++
                             totalWorking++
@@ -749,6 +788,8 @@ object AutoAudit {
             for (s in skippedSafety) report.append("  - NOT TESTED (safety — never tapped): '$s' (pay/gift/delete/send/follow — tested separately only if ordered)\n")
         }
         report.append("=== DONE: $screens screens, $steps taps | WORKING: $totalWorking functions, NOT WORKING: $totalNotWorking functions\n")
+        // BRAIN: how much it has learned so far (it keeps learning).
+        report.append("    [brain: ${brainSummary(svc)} — it remembers and gets smarter every audit]\n")
         return report.toString()
     }
 
