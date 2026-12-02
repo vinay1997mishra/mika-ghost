@@ -62,8 +62,23 @@ object AutoAudit {
     private const val MAX_DEPTH = 8
     private const val MAX_SCROLLS_PER_SCREEN = 3
 
-    data class Clickable(val text: String, val x: Float, val y: Float)
+    data class Clickable(val text: String, val x: Float, val y: Float, val place: String)
     data class SettingItem(val text: String, val checked: Boolean)
+
+    /** Readable place of a point on the screen — e.g. "top-left (120,300)". */
+    private fun positionName(x: Float, y: Float, sw: Int, sh: Int): String {
+        val h = when {
+            x < sw * 0.33f -> "left"
+            x > sw * 0.67f -> "right"
+            else -> "center"
+        }
+        val v = when {
+            y < sh * 0.33f -> "top"
+            y > sh * 0.67f -> "bottom"
+            else -> "middle"
+        }
+        return "$v-$h (${x.toInt()},${y.toInt()})"
+    }
 
     /** Lines that appeared (+) or disappeared (-) between two screen dumps.
      *  Used to check what RELATED thing changed after a setting was changed. */
@@ -169,7 +184,9 @@ object AutoAudit {
             if (node.isClickable && !node.isEditable && !node.isCheckable &&
                 label.isNotEmpty() && onScreen(r) && r.width() > 0 && r.height() > 0
             ) {
-                out.add(Clickable(label.take(80), r.centerX().toFloat(), r.centerY().toFloat()))
+                val cx = r.centerX().toFloat()
+                val cy = r.centerY().toFloat()
+                out.add(Clickable(label.take(80), cx, cy, positionName(cx, cy, sw, sh)))
             }
             for (i in 0 until node.childCount) walk(node.getChild(i))
         }
@@ -215,7 +232,7 @@ object AutoAudit {
             var scrolls = 0
             while (running && steps < maxSteps && scrolls <= MAX_SCROLLS_PER_SCREEN) {
                 val items = clickables(svc)
-                for (c in items) report.append("  - ${c.text}\n")
+                for (c in items) report.append("  - ${c.text} [${c.place}]\n")
                 // Every setting on this screen, with its real ON/OFF state —
                 // so the report shows 100% of the settings, not just buttons.
                 val settings = settingsItems(svc)
