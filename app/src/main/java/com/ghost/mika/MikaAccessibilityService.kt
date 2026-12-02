@@ -244,6 +244,42 @@ class MikaAccessibilityService : AccessibilityService() {
 
     fun swipeUp(): Boolean = swipe(0.5f, 0.8f, 0.5f, 0.25f)
     fun swipeDown(): Boolean = swipe(0.5f, 0.25f, 0.5f, 0.8f)
+    fun swipeLeft(): Boolean = swipe(0.8f, 0.5f, 0.2f, 0.5f)
+    fun swipeRight(): Boolean = swipe(0.2f, 0.5f, 0.8f, 0.5f)
+
+    /** Long-press at a point (for context menus, drag handles). */
+    fun longPressAt(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 800)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val latch = CountDownLatch(1)
+        var ok = false
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                ok = true; latch.countDown()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                latch.countDown()
+            }
+        }, null)
+        latch.await(3000, TimeUnit.MILLISECONDS)
+        return ok
+    }
+
+    /** Save a screenshot to the app's files and return its path. */
+    fun saveScreenshot(): String? {
+        val bmp = takeScreenshotBitmap() ?: return null
+        return try {
+            val file = java.io.File(filesDir, "mika-shot-${System.currentTimeMillis()}.png")
+            java.io.FileOutputStream(file).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bmp.recycle()
+            file.absolutePath
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     private fun swipe(x1f: Float, y1f: Float, x2f: Float, y2f: Float): Boolean {
         val dm = resources.displayMetrics
@@ -393,6 +429,52 @@ class MikaAccessibilityService : AccessibilityService() {
                 "waited ${ms ?: 1000}ms"
             }
             "screen" -> "screen captured"
+            // ---- New tools (so Mika can use them itself) ----
+            "screenshot" -> {
+                // Take a real screenshot, save it on the phone, return path.
+                val path = saveScreenshot()
+                if (path != null) "screenshot saved: $path" else "screenshot failed"
+            }
+            "find_text" -> if (!text.isNullOrEmpty()) {
+                // Search the screen for text: does it exist, and where?
+                val dump = screenDump()
+                val found = dump.contains(text, ignoreCase = true)
+                if (found) {
+                    val line = dump.lines().firstOrNull { it.contains(text, ignoreCase = true) } ?: ""
+                    "found \"$text\" on screen: ${line.trim().take(120)}"
+                } else "not found on screen: \"$text\""
+            } else "find_text needs text"
+            "swipe" -> when (text?.lowercase()) {
+                "left" -> if (swipeLeft()) "swiped left" else "swipe failed"
+                "right" -> if (swipeRight()) "swiped right" else "swipe failed"
+                "up" -> if (swipeUp()) "swiped up" else "swipe failed"
+                "down" -> if (swipeDown()) "swiped down" else "swipe failed"
+                else -> "swipe needs direction: left/right/up/down"
+            }
+            "long_press" -> if (x != null && y != null) {
+                if (longPressAt(x.toFloat(), y.toFloat())) "long-pressed $x,$y" else "long-press failed"
+            } else if (!text.isNullOrEmpty()) {
+                // Long-press on a label: find it, then long-press its centre.
+                val dump = screenDump()
+                val line = dump.lines().firstOrNull { it.contains(text, ignoreCase = true) }
+                val m = line?.let { Regex("@(\\d+),(\\d+)").find(it) }
+                if (m != null) {
+                    val lx = m.groupValues[1].toFloat()
+                    val ly = m.groupValues[2].toFloat()
+                    if (longPressAt(lx, ly)) "long-pressed \"$text\"" else "long-press failed"
+                } else "no clickable \"$text\" found"
+            } else "long_press needs x,y or text"
+            "app_info" -> {
+                val pkg = currentPackage
+                val label = try {
+                    val ai = packageManager.getApplicationInfo(pkg, 0)
+                    packageManager.getApplicationLabel(ai)?.toString() ?: pkg
+                } catch (e: Exception) { pkg }
+                val version = try {
+                    packageManager.getPackageInfo(pkg, 0).versionName ?: "?"
+                } catch (e: Exception) { "?" }
+                "app: $label ($pkg) v$version"
+            }
             "stop_audit" -> {
                 AutoAudit.stop()
                 "auto-audit stopped"
