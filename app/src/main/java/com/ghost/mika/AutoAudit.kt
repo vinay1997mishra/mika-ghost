@@ -65,6 +65,17 @@ object AutoAudit {
     data class Clickable(val text: String, val x: Float, val y: Float)
     data class SettingItem(val text: String, val checked: Boolean)
 
+    /** Lines that appeared (+) or disappeared (-) between two screen dumps.
+     *  Used to check what RELATED thing changed after a setting was changed. */
+    private fun diffLines(before: String, after: String): List<String> {
+        val beforeLines = before.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val afterLines = after.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val out = mutableListOf<String>()
+        for (line in afterLines - beforeLines) out.add("+ $line")
+        for (line in beforeLines - afterLines) out.add("- $line")
+        return out
+    }
+
     /** All switches/checkboxes on the current screen, with their ON/OFF state.
      *  These are the real settings — recorded on EVERY screen so the report
      *  shows every setting and its actual state, not just the one tested. */
@@ -338,6 +349,9 @@ object AutoAudit {
                         settingsSwitchX = r.centerX().toFloat()
                         settingsSwitchY = r.centerY().toFloat()
                         settingsBefore = before
+                        // Capture the screen BEFORE the change, so after the
+                        // change Mika can check what RELATED thing changed.
+                        val beforeDump = svc.screenDump()
                         if (svc.tapXY(settingsSwitchX, settingsSwitchY)) {
                             Thread.sleep(1200)
                             val after = svc.currentRootPublic()?.let { newRoot ->
@@ -357,6 +371,19 @@ object AutoAudit {
                             val settingsLine = "setting '$switchLabel': ${if (before) "ON" else "OFF"} -> ${if (after == true) "ON" else "OFF"}"
                             report.append("  [settings change: $settingsLine — change seen: $settingsChanged]\n")
                             if (settingsChanged) changesObserved.add(settingsLine)
+                            // Related check: what ELSE changed on this screen
+                            // because of this setting? (100% audit = verify
+                            // the effect, not just the switch flip.)
+                            val afterDump = svc.screenDump()
+                            val related = diffLines(beforeDump, afterDump)
+                                .filter { !it.contains(switchLabel) }
+                            if (related.isNotEmpty()) {
+                                report.append("  [related changes from this setting:]\n")
+                                for (line in related.take(10)) report.append("    $line\n")
+                                changesObserved.add("$settingsLine -> related: ${related.take(3).joinToString("; ")}")
+                            } else {
+                                report.append("  [related changes from this setting: none visible on this screen]\n")
+                            }
                             // Do NOT restore yet — restore happens in Phase 2,
                             // after the report is made.
                         }
