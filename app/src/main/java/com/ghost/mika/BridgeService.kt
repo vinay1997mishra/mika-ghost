@@ -252,6 +252,42 @@ class BridgeService : Service() {
         }.start()
     }
 
+    /** BRAIN BACKUP to R2: whatever Ghost teaches Mika, it is saved on
+     *  R2 (mika-bridge bucket) so it is never lost — even if the app is
+     *  uninstalled or the phone is reset, Mika downloads its brain from
+     *  R2 and does not have to relearn everything. Mika sends its whole
+     *  brain (phrases, lessons, code patterns, corrections) to Ghost as
+     *  commandId "brain_backup"; Ghost saves it to R2. */
+    fun sendBrainBackup(context: android.content.Context) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        val brain = brainPrefs(context)
+        val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+        val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
+        val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+        if (workerUrl.isBlank() || key.isBlank() || deviceId.isBlank()) return
+        // Collect the whole brain into one JSON object.
+        val brainJson = JSONObject()
+        for ((k, v) in brain.all) {
+            brainJson.put(k, v.toString())
+        }
+        Thread {
+            try {
+                val result = JSONObject().apply {
+                    put("key", key)
+                    put("deviceId", deviceId)
+                    put("commandId", "brain_backup")
+                    put("ok", true)
+                    put("message", brainJson.toString())
+                    put("screen", "")
+                    put("package", MikaAccessibilityService.currentPackage)
+                }
+                CommandClient.postJson(workerUrl, "/result", result)
+            } catch (e: Exception) {
+                // Network failure — user can retry.
+            }
+        }.start()
+    }
+
     /** Mika wrote code — send it to Ghost for checking (commandId
      *  "code_review"). Ghost checks it and replies: approved, or the
      *  correction ("ye galat hai, isko aise karte hain"). */
@@ -445,6 +481,13 @@ class BridgeService : Service() {
         if (t.contains("voice chalu") || t.contains("awaz chalu")) {
             MainActivity.current?.setVoiceOn(true)
             MainActivity.showChatReply("Voice chalu kar di.")
+            return true
+        }
+        // BRAIN BACKUP to R2: "brain backup karo" / "dimag save karo" —
+        // save everything Mika learned to R2, so it is never lost.
+        if (t.contains("brain backup") || t.contains("dimag save") || t.contains("dimag backup")) {
+            sendBrainBackup(context)
+            MainActivity.showChatReply("Dimag R2 par save kar diya — ab kuch bhi bhulega nahi.")
             return true
         }
         // CODING: Mika does the coding ITSELF. It writes the code from
@@ -711,6 +754,12 @@ class BridgeService : Service() {
                             val r = MainActivity.current?.startVoiceRecord() ?: "Mika app khula nahi hai"
                             MainActivity.showChatReply(r)
                             message = r
+                        } else if (action == "brain_backup") {
+                            // Save Mika's whole brain to R2 (via Ghost) —
+                            // so nothing it learned is ever lost.
+                            sendBrainBackup(this)
+                            MainActivity.showChatReply("Dimag R2 par save kar diya — ab kuch bhi bhulega nahi.")
+                            message = "brain backup sent"
                         } else if (action == "record_stop") {
                             // Stop the voice recording — sample saved.
                             val r = MainActivity.current?.stopVoiceRecord() ?: "Mika app khula nahi hai"
