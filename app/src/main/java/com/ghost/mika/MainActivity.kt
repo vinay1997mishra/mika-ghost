@@ -28,6 +28,19 @@ class MainActivity : AppCompatActivity() {
         const val KEY_WORKER_URL = "worker_url"
         const val KEY_KEY = "key"
         const val KEY_BRIDGE_ON = "bridge_on"
+        const val KEY_LAST_TARGET = "last_target"
+
+        /** Current MainActivity (if open) so the Bridge can show a Ghost
+         *  reply bubble in the chat. */
+        @Volatile
+        var current: MainActivity? = null
+
+        /** Show a Ghost reply bubble in Mika's chat (from any thread). */
+        fun showChatReply(text: String) {
+            val act = current ?: return
+            act.runOnUiThread { act.addChatMessage(text, mine = false) }
+        }
+    }
     }
 
     private lateinit var statusView: TextView
@@ -37,6 +50,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        current = this
         setContentView(R.layout.activity_main)
 
         statusView = findViewById(R.id.status)
@@ -95,8 +109,78 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Bridge band", Toast.LENGTH_SHORT).show()
             refreshStatus()
         }
+        // 3-line menu (☰, like the Muse chat): connect/setup lives behind
+        // it, separate from the chat screen. Chat shows nothing else.
+        findViewById<Button>(R.id.btnMenu).setOnClickListener {
+            findViewById<LinearLayout>(R.id.chatView).visibility = android.view.View.GONE
+            findViewById<LinearLayout>(R.id.setupView).visibility = android.view.View.VISIBLE
+        }
+        findViewById<Button>(R.id.btnBackToChat).setOnClickListener {
+            findViewById<LinearLayout>(R.id.setupView).visibility = android.view.View.GONE
+            findViewById<LinearLayout>(R.id.chatView).visibility = android.view.View.VISIBLE
+        }
+        // Type karke Ghost ko bolo: message Worker ko jata hai, Ghost use
+        // padhkar Mika ko batata hai kya karna hai.
+        findViewById<Button>(R.id.btnSendMessage).setOnClickListener {
+            val input = findViewById<EditText>(R.id.messageInput)
+            val text = input.text.toString().trim()
+            if (text.isEmpty()) {
+                Toast.makeText(this, "Pehle kuch type karo", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val url = workerUrlInput.text.toString().trim()
+            val key = keyInput.text.toString().trim()
+            if (url.isEmpty() || key.isEmpty()) {
+                Toast.makeText(this, "Pehle Worker URL aur Key bharo", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            // KHUD: Mika understands the order itself first ("page check
+            // kar" = full audit, "pura room audit kar" = room audit).
+            // Only if it cannot understand does it ask Ghost.
+            addChatMessage(text, mine = true)
+            input.text.clear()
+            val handled = BridgeService.interpretAndRun(this, text)
+            if (handled) {
+                addChatMessage("Mika khud kar raha hai", mine = false)
+            } else {
+                BridgeService.sendUserMessage(this, text)
+                addChatMessage("Ghost ko bhej diya", mine = false)
+            }
+        }
         refreshStatus()
         loadAppList()
+    }
+
+    /** Add one chat bubble — just like the Muse chat: his message on the
+     *  right (purple), Mika/Ghost's reply on the left (grey). */
+    fun addChatMessage(text: String, mine: Boolean) {
+        val chatList = findViewById<LinearLayout>(R.id.chatList) ?: return
+        val bubble = TextView(this)
+        bubble.text = text
+        bubble.textSize = 15f
+        bubble.setPadding(24, 16, 24, 16)
+        val params = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = 8
+            if (mine) {
+                gravity = android.view.Gravity.END
+                setBackgroundResource(R.drawable.bubble_mine)
+                bubble.setTextColor(android.graphics.Color.WHITE)
+            } else {
+                gravity = android.view.Gravity.START
+                setBackgroundResource(R.drawable.bubble_theirs)
+                bubble.setTextColor(android.graphics.Color.BLACK)
+            }
+        }
+        bubble.layoutParams = params
+        chatList.addView(bubble)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (current == this) current = null
     }
 
     /** Show all launchable installed apps; tap one to open it. */
@@ -137,6 +221,9 @@ class MainActivity : AppCompatActivity() {
                             val svc = MikaAccessibilityService.instance
                             if (svc != null) {
                                 val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                // Remember this app so typed orders ("page check
+                                // kar", "pura room audit kar") know what to audit.
+                                prefs.edit().putString(KEY_LAST_TARGET, app.packageName).apply()
                                 val url = prefs.getString(KEY_WORKER_URL, "") ?: ""
                                 val k = prefs.getString(KEY_KEY, "") ?: ""
                                 val did = prefs.getString(KEY_DEVICE_ID, "") ?: ""
@@ -154,6 +241,10 @@ class MainActivity : AppCompatActivity() {
                                             }
                                             CommandClient.postJson(url, "/result", result)
                                         } catch (e: Exception) { }
+                                        // Report in the chat too — what was
+                                        // audited, what was NOT, all in
+                                        // detail, so he can read it in Mika.
+                                        runOnUiThread { addChatMessage(report, mine = false) }
                                     }
                                     runOnUiThread {
                                         Toast.makeText(this, "Auto-audit shuru — $label", Toast.LENGTH_SHORT).show()

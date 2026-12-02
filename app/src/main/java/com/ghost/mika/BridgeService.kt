@@ -109,6 +109,86 @@ class BridgeService : Service() {
         }
     }
 
+    /**
+     * KHUD — Mika understands a typed order ITSELF, no Ghost needed.
+     * He types "page check kar" / "pura room audit kar" and Mika runs it
+     * on its own: "page check" = full auto-audit (har tab, har page, sab
+     * kuch); "room audit" / "room check" = full A-to-Z room audit.
+     * Returns true when Mika understood and started it, false when the
+     * order needs Ghost (then the message is sent to Ghost instead).
+     */
+    fun interpretAndRun(context: android.content.Context, text: String): Boolean {
+        val svc = MikaAccessibilityService.instance ?: return false
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        val t = text.lowercase()
+        // Target: the app he last opened/audited, else the app on screen now
+        // (if it is not Mika itself).
+        var target = prefs.getString(MainActivity.KEY_LAST_TARGET, "") ?: ""
+        val current = MikaAccessibilityService.currentPackage
+        if (target.isBlank() && current.isNotBlank() && current != "com.ghost.mika") {
+            target = current
+        }
+        if (target.isBlank()) return false
+        return when {
+            t.contains("room") -> {
+                prefs.edit().putString(MainActivity.KEY_LAST_TARGET, target).apply()
+                startRoomAudit(target)
+                true
+            }
+            t.contains("page") || t.contains("audit") || t.contains("check") ||
+            t.contains("sab") || t.contains("pura") -> {
+                prefs.edit().putString(MainActivity.KEY_LAST_TARGET, target).apply()
+                startAutoAudit(target, 150)
+                true
+            }
+            else -> false
+        }
+    }
+
+    /** User typed a message for Ghost in Mika: send it to the Worker as a
+     *  result (commandId "user_message") so Ghost can read it and tell Mika
+     *  what to do next. */
+    fun sendUserMessage(context: android.content.Context, text: String) {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+        val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
+        val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+        if (workerUrl.isBlank() || key.isBlank() || deviceId.isBlank()) return
+        Thread {
+            try {
+                val result = JSONObject().apply {
+                    put("key", key)
+                    put("deviceId", deviceId)
+                    put("commandId", "user_message")
+                    put("ok", true)
+                    put("message", text)
+                    put("screen", "")
+                    put("package", MikaAccessibilityService.currentPackage)
+                }
+                CommandClient.postJson(workerUrl, "/result", result)
+            } catch (e: Exception) {
+                // Network failure — user can retry sending.
+            }
+        }.start()
+    }
+
+    /** Start a full A-to-Z room audit for [pkg] (his "pura room audit kar"). */
+    fun startRoomAudit(pkg: String) {
+        val svc = MikaAccessibilityService.instance ?: return
+        val prefs = getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+        val workerUrl = prefs.getString(MainActivity.KEY_WORKER_URL, "") ?: ""
+        val key = prefs.getString(MainActivity.KEY_KEY, "") ?: ""
+        val deviceId = prefs.getString(MainActivity.KEY_DEVICE_ID, "") ?: ""
+        svc.startRoomAudit(pkg) { report ->
+            if (workerUrl.isNotBlank() && key.isNotBlank() && deviceId.isNotBlank()) {
+                postResult(workerUrl, key, deviceId, "room_audit_report", "room-audit complete", report)
+            }
+            // Report in the chat too — what was audited, what was NOT, all
+            // in detail, so he can read it right there in Mika.
+            MainActivity.showChatReply(report)
+        }
+    }
+
     /** Start the autonomous auto-audit for [pkg] (no Ghost commands needed). */
     fun startAutoAudit(pkg: String, maxSteps: Int = 150) {
         val svc = MikaAccessibilityService.instance ?: return
@@ -120,6 +200,9 @@ class BridgeService : Service() {
             if (workerUrl.isNotBlank() && key.isNotBlank() && deviceId.isNotBlank()) {
                 postAuditReport(workerUrl, key, deviceId, report)
             }
+            // Report in the chat too — what was audited, what was NOT, all
+            // in detail, so he can read it right there in Mika.
+            MainActivity.showChatReply(report)
         }
     }
 
@@ -198,6 +281,27 @@ class BridgeService : Service() {
                             val steps = if (command.has("max_steps")) command.optInt("max_steps", 150) else 150
                             startAutoAudit(targetPkg, steps)
                             message = "auto-audit started for $targetPkg"
+                        } else if (action == "room_audit") {
+                            // Full A-to-Z room audit ("pura room audit kar"):
+                            // enters one room and audits everything in it,
+                            // in detail. The report posts to /result.
+                            val targetPkg = pkg ?: MikaAccessibilityService.currentPackage
+                            startRoomAudit(targetPkg)
+                            message = "room-audit started for $targetPkg"
+                        } else if (action == "user_message") {
+                            // A typed order arrived ("page check kar", "pura
+                            // room audit kar"): Mika understands it ITSELF
+                            // (khud) and runs it — no Ghost step needed.
+                            val order = text ?: ""
+                            val handled = interpretAndRun(this, order)
+                            message = if (handled) "Mika khud kar raha hai: $order"
+                            else "order not understood, sent to Ghost"
+                        } else if (action == "chat_reply") {
+                            // Ghost replied in Mika's chat: show it as a
+                            // left bubble, just like the Muse chat.
+                            val reply = text ?: ""
+                            MainActivity.showChatReply(reply)
+                            message = "chat reply shown"
                         } else {
                             message = try {
                                 svc.execute(action, text, x, y, pkg, ms)

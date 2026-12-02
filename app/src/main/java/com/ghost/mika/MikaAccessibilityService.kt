@@ -357,6 +357,11 @@ class MikaAccessibilityService : AccessibilityService() {
         AutoAudit.start(this, targetPkg, maxSteps, onReport)
     }
 
+    /** Start a full A-to-Z room audit ("pura room audit kar"). */
+    fun startRoomAudit(targetPkg: String, onReport: (String) -> Unit) {
+        AutoAudit.startRoomAudit(this, targetPkg, onReport)
+    }
+
     fun stopAutoAudit() = AutoAudit.stop()
 
     // ---- Command execution (called by BridgeService) ----
