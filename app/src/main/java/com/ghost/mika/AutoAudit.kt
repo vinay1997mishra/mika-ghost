@@ -1029,6 +1029,30 @@ object AutoAudit {
             report.append("  [room powers test error: ${e.message}]\n")
         }
 
+        // ---- PHASE 1j. Store appearance: buttons + logo ----
+        // Store me button kaisi hai, logo kaisa hai — sab likhe.
+        try {
+            if (svc.tapText("Shop") || svc.tapText("Store")) {
+                Thread.sleep(SETTLE_MS)
+                val dump = svc.screenDump()
+                // Logo: top-most image on the Store page.
+                val images = framesAndImages(svc)
+                val logo = images.firstOrNull()
+                report.append("  [store logo: ${logo ?: "no image found"}]\n")
+                // Buttons: every button with its text, place and size.
+                report.append("  [store buttons:]\n")
+                for (c in clickables(svc)) {
+                    report.append("    [store button '${c.text}' — ${positionName(c.x, c.y, c.w, c.h)} size ${c.w}x${c.h}]\n")
+                }
+                svc.goBack()
+                Thread.sleep(1200)
+            } else {
+                report.append("  [store appearance: Shop/Store not found]\n")
+            }
+        } catch (e: Exception) {
+            report.append("  [store appearance test error: ${e.message}]\n")
+        }
+
         // ---- CHANGES OBSERVED — one clear list: this setting changed this ----
         report.append("=== CHANGES OBSERVED (what changed from what)\n")
         if (changesObserved.isEmpty()) {
