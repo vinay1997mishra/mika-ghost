@@ -310,9 +310,22 @@ class MikaAccessibilityService : AccessibilityService() {
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         try {
-                            val hw = screenshot.bitmap
-                            result = hw.copy(Bitmap.Config.ARGB_8888, false)
-                            hw.recycle()
+                            // ScreenshotResult has NO getBitmap() — the pixels
+                            // come as a HardwareBuffer; wrap it in a hardware
+                            // Bitmap, copy to a software Bitmap (so pixels
+                            // can be read), then release both.
+                            val hwBuffer = screenshot.hardwareBuffer
+                            try {
+                                val hw = Bitmap.wrapHardwareBuffer(
+                                    hwBuffer, screenshot.colorSpace
+                                )
+                                if (hw != null) {
+                                    result = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                    hw.recycle()
+                                }
+                            } finally {
+                                hwBuffer.close()
+                            }
                         } catch (e: Exception) {
                             result = null
                         }

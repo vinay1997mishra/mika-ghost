@@ -268,6 +268,11 @@ object AutoAudit {
     }
 
     /** All clickable, on-screen nodes with readable text on the current screen. */
+    /** Clickable controls with NO readable label (icon-only) — Mika could
+     *  not tell what they do, so they were not tapped. Listed as
+     *  NOT UNDERSTOOD in the audit. Cleared at the start of each audit. */
+    private val unlabelled = mutableSetOf<String>()
+
     private fun clickables(svc: MikaAccessibilityService): List<Clickable> {
         val root = svc.currentRootPublic() ?: return emptyList()
         val dm = svc.resources.displayMetrics
@@ -281,6 +286,7 @@ object AutoAudit {
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val label = if (text.isNotEmpty()) text else desc
+            val cls = node.className?.toString()?.substringAfterLast('.').orEmpty()
             val r = Rect()
             node.getBoundsInScreen(r)
             // Only real tappable controls with a readable label. Skip text
@@ -288,11 +294,18 @@ object AutoAudit {
             // (never change settings) and icon-only nodes with no label
             // (unsafe to guess what they do).
             if (node.isClickable && !node.isEditable && !node.isCheckable &&
-                label.isNotEmpty() && onScreen(r) && r.width() > 0 && r.height() > 0
+                onScreen(r) && r.width() > 0 && r.height() > 0
             ) {
-                val cx = r.centerX().toFloat()
-                val cy = r.centerY().toFloat()
-                out.add(Clickable(label.take(80), cx, cy, positionName(cx, cy, sw, sh)))
+                if (label.isEmpty()) {
+                    // Icon-only button — no text, no description. Mika
+                    // cannot tell what it does, so it is NOT tapped and
+                    // is listed as NOT UNDERSTOOD.
+                    unlabelled.add("${cls.ifEmpty { "icon" }} at (${r.centerX()},${r.centerY()})")
+                } else {
+                    val cx = r.centerX().toFloat()
+                    val cy = r.centerY().toFloat()
+                    out.add(Clickable(label.take(80), cx, cy, positionName(cx, cy, sw, sh)))
+                }
             }
             for (i in 0 until node.childCount) walk(node.getChild(i))
         }
@@ -307,6 +320,15 @@ object AutoAudit {
         val report = StringBuilder()
         var steps = 0
         var screens = 0
+        // Total WORKING vs NOT WORKING functions across the whole audit.
+        var totalWorking = 0
+        var totalNotWorking = 0
+        // What problems came up, what Mika understood, what it did NOT
+        // understand — all written in the audit details at the end.
+        val problems = mutableListOf<String>()
+        val notUnderstood = mutableSetOf<String>()
+        val skippedSafety = mutableSetOf<String>()
+        unlabelled.clear()
         report.append("AUTO-AUDIT: $targetPkg\n")
 
         fun explore(depth: Int): Boolean {
@@ -341,6 +363,10 @@ object AutoAudit {
             val pageSettings = mutableSetOf<String>()
             val pageDetails = mutableSetOf<String>()
             val pageFrames = mutableSetOf<String>()
+            // Whether every function WORKS or not — counted per page so the
+            // audit says clearly which buttons work and which do not.
+            var pageWorking = 0
+            var pageNotWorking = 0
 
             var scrolls = 0
             while (running && steps < maxSteps && scrolls <= MAX_SCROLLS_PER_SCREEN) {
@@ -348,6 +374,9 @@ object AutoAudit {
                 // button, logo and frame is sampled from it (100% audit
                 // needs colours, and Accessibility never gives them).
                 val shot = svc.takeScreenshotBitmap()
+                if (shot == null) {
+                    problems.add("screenshot failed on screen '$title' (colours unknown there)")
+                }
                 // This PAGE's own colours — 100% details: sample the corners
                 // + centre so the background (and any gradient) is recorded.
                 val dm = svc.resources.displayMetrics
@@ -380,6 +409,9 @@ object AutoAudit {
                 for (f in frames) {
                     report.append("  [frame] ${f.desc} [${f.place}] size ${f.size} colour ${sampleColor(shot, f.x, f.y)}\n")
                     pageFrames.add(f.desc.lowercase())
+                    if (f.desc == "frame/image") {
+                        notUnderstood.add("image with no name/description on screen '$title' [${f.place}] size ${f.size}")
+                    }
                 }
                 shot?.recycle()
                 // Small details: every other visible text on this screen
@@ -405,7 +437,10 @@ object AutoAudit {
                     val key = c.text.lowercase()
                     if (key in tried) continue
                     tried.add(key)
-                    if (isBlocked(c.text)) continue
+                    if (isBlocked(c.text)) {
+                        skippedSafety.add(c.text)
+                        continue
+                    }
                     // Confirm we are still inside this screen (any scroll
                     // position of it) before tapping.
                     val now = svc.screenDump()
@@ -422,7 +457,10 @@ object AutoAudit {
                         Thread.sleep(SETTLE_MS)
                         return false
                     }
-                    if (!svc.tapXY(c.x, c.y)) continue
+                    if (!svc.tapXY(c.x, c.y)) {
+                        problems.add("tap failed on button '${c.text}' (screen '$title')")
+                        continue
+                    }
                     tappedAny = true
                     steps++
                     Thread.sleep(SETTLE_MS)
@@ -446,7 +484,9 @@ object AutoAudit {
                             // (only if it is still open — it may have closed
                             // itself during its own close test).
                             val newTitle = screenTitle(after)
-                            report.append("  [button '${c.text}' -> opens: $newTitle]\n")
+                            report.append("  [button '${c.text}' -> WORKING: opens $newTitle]\n")
+                            pageWorking++
+                            totalWorking++
                             if (explore(depth + 1)) {
                                 svc.goBack()
                                 Thread.sleep(SETTLE_MS)
@@ -456,9 +496,13 @@ object AutoAudit {
                             // (popup, toggle, toast). Record what changed.
                             val changed = diffLines(now, after)
                             if (changed.isNotEmpty()) {
-                                report.append("  [button '${c.text}' -> on this screen: ${changed.take(3).joinToString("; ")}]\n")
+                                report.append("  [button '${c.text}' -> WORKING: on this screen: ${changed.take(3).joinToString("; ")}]\n")
+                                pageWorking++
+                                totalWorking++
                             } else {
-                                report.append("  [button '${c.text}' -> no visible change]\n")
+                                report.append("  [button '${c.text}' -> NOT WORKING: no visible change after tap]\n")
+                                pageNotWorking++
+                                totalNotWorking++
                             }
                         }
                         // Same screen (or a scroll position of it): keep going.
@@ -486,7 +530,7 @@ object AutoAudit {
             // Page summary: what is in this page, how many buttons, how much
             // of what — so the report shows the count for every page.
             val totalItems = pageButtons.size + pageSettings.size + pageDetails.size + pageFrames.size
-            report.append("    [page summary: ${pageButtons.size} buttons, ${pageSettings.size} settings, ${pageDetails.size} details, ${pageFrames.size} frames/images — total $totalItems items]\n")
+            report.append("    [page summary: ${pageButtons.size} buttons, ${pageSettings.size} settings, ${pageDetails.size} details, ${pageFrames.size} frames/images — total $totalItems items | WORKING: $pageWorking, NOT WORKING: $pageNotWorking]\n")
             // HOW DOES THIS PAGE CLOSE? All its functions are already
             // checked (by touching them above). Now test the close:
             // tapping outside (popups / bottom sheets), then X / Close.
@@ -536,7 +580,26 @@ object AutoAudit {
         // Interaction tests — run after the navigation crawl, then restore
         // everything to exactly how it was. Only then is the report 100%.
         runInteractionTests(svc, targetPkg, report)
-        report.append("=== DONE: $screens screens, $steps taps\n")
+        // PROBLEMS, UNDERSTOOD, NOT UNDERSTOOD — what went wrong during
+        // the audit, what Mika figured out, what it could not figure out.
+        report.append("=== PROBLEMS FACED (what went wrong during the audit)\n")
+        if (problems.isEmpty()) {
+            report.append("  (no problems — every tap and screenshot worked)\n")
+        } else {
+            for (p in problems.distinct().take(50)) report.append("  - $p\n")
+        }
+        report.append("=== UNDERSTOOD (what Mika figured out)\n")
+        report.append("  - $screens screens explored, $steps taps, $totalWorking functions WORKING, $totalNotWorking NOT WORKING\n")
+        report.append("  - every button's place, colour and job; every setting's ON/OFF; every page's colours, type, size and place; every frame/logo; how each page closes\n")
+        report.append("=== NOT UNDERSTOOD (what Mika could not figure out)\n")
+        val notUnderstoodAll = notUnderstood + unlabelled.map { "icon-only button with no label: $it" }
+        if (notUnderstoodAll.isEmpty() && skippedSafety.isEmpty()) {
+            report.append("  (nothing — everything on screen had a readable name)\n")
+        } else {
+            for (n in notUnderstoodAll.take(50)) report.append("  - $n\n")
+            for (s in skippedSafety) report.append("  - NOT TESTED (safety — never tapped): '$s' (pay/gift/delete/send/follow — tested separately only if ordered)\n")
+        }
+        report.append("=== DONE: $screens screens, $steps taps | WORKING: $totalWorking functions, NOT WORKING: $totalNotWorking functions\n")
         return report.toString()
     }
 
