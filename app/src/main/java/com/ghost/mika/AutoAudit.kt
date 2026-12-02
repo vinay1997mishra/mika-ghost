@@ -36,22 +36,25 @@ object AutoAudit {
 
     private var thread: Thread? = null
 
-    /** Lowercase substrings that must NEVER be tapped (money, destructive). */
-    private val BLOCK = listOf(
-        "buy", "pay", "purchase", "recharge", "top up", "top-up",
-        "gift", "delete", "remove", "logout", "log out", "sign out",
-        "uninstall", "subscribe", "checkout", "verify", "confirm", "yes",
-        "call", "block", "report", "invite", "join",
-        "leave", "create", "upload", "share", "add friend", "rate", "feedback"
+    /**
+     * Payment rule (his order): NEVER pay, but check the payment flow till
+     * the very end — what it is, how it works, amounts, methods, last screen.
+     * So the crawler TAPS Recharge / Buy / Purchase / Top Up / Checkout /
+     * Subscribe to ENTER the payment flow and records every screen in it,
+     * but NEVER taps "Pay" / "Confirm" / "Place Order" — the final step that
+     * would actually take money. No payment is ever made.
+     */
+    private val PAYMENT_ENTRY = listOf(
+        "recharge", "top up", "top-up", "buy", "purchase", "checkout", "subscribe"
     )
 
-    /**
-     * Follow is NOT blocked — it is tested WITH restore: tap Follow, verify
-     * it becomes Following, tap Following to unfollow, verify it is Follow
-     * again. Same for "send": never tapped blindly during the crawl; the
-     * type/send test runs separately in the user's own room and the test
-     * message is deleted right after, so the room is exactly as before.
-     */
+    /** Lowercase substrings that must NEVER be tapped (money-final, destructive). */
+    private val BLOCK = listOf(
+        "pay", "confirm", "verify", "yes", "place order", "complete payment",
+        "gift", "send", "delete", "remove", "logout", "log out", "sign out",
+        "uninstall", "block", "report", "invite", "join",
+        "leave", "create", "upload", "share", "add friend", "rate", "feedback", "call"
+    )
 
     private const val SETTLE_MS = 1500L
     private const val MAX_DEPTH = 8
@@ -195,6 +198,11 @@ object AutoAudit {
                     tappedAny = true
                     steps++
                     Thread.sleep(SETTLE_MS)
+                    // Payment flow: entered to check it till the end, but
+                    // the final Pay/Confirm is never tapped — no payment.
+                    if (PAYMENT_ENTRY.any { c.text.lowercase().contains(it) }) {
+                        report.append("  [payment flow: entered '${c.text}', checking till the end — NO payment]\n")
+                    }
                     // Follow test WITH restore: after tapping Follow, the
                     // button becomes Following — tap it again to unfollow,
                     // so everything is exactly as before.
