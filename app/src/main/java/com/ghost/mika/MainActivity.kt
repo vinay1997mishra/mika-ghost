@@ -115,12 +115,12 @@ class MainActivity : AppCompatActivity() {
         // 3-line menu (☰, like the Muse chat): connect/setup lives behind
         // it, separate from the chat screen. Chat shows nothing else.
         findViewById<Button>(R.id.btnMenu).setOnClickListener {
-            findViewById<LinearLayout>(R.id.chatView).visibility = android.view.View.GONE
-            findViewById<LinearLayout>(R.id.setupView).visibility = android.view.View.VISIBLE
+            findViewById<android.view.View>(R.id.chatView).visibility = android.view.View.GONE
+            findViewById<android.view.View>(R.id.setupView).visibility = android.view.View.VISIBLE
         }
         findViewById<Button>(R.id.btnBackToChat).setOnClickListener {
-            findViewById<LinearLayout>(R.id.setupView).visibility = android.view.View.GONE
-            findViewById<LinearLayout>(R.id.chatView).visibility = android.view.View.VISIBLE
+            findViewById<android.view.View>(R.id.setupView).visibility = android.view.View.GONE
+            findViewById<android.view.View>(R.id.chatView).visibility = android.view.View.VISIBLE
         }
         // Type karke Ghost ko bolo: message Worker ko jata hai, Ghost use
         // padhkar Mika ko batata hai kya karna hai.
@@ -199,6 +199,9 @@ class MainActivity : AppCompatActivity() {
         }
         bubble.layoutParams = params
         chatList.addView(bubble)
+        // New message -> scroll to the bottom, like a real chat.
+        val scroll = findViewById<android.widget.ScrollView>(R.id.chatScroll)
+        scroll?.post { scroll.fullScroll(android.view.View.FOCUS_DOWN) }
     }
 
     override fun onDestroy() {
