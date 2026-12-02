@@ -746,11 +746,43 @@ object AutoAudit {
                         val demoBtn = svc.tapText("Demo") || svc.tapText("Preview") ||
                             svc.tapText("Play") || svc.tapText("Try")
                         if (demoBtn) {
-                            Thread.sleep(4000)
-                            val dump = svc.screenDump()
-                            val playing = dump.contains("Pause") || dump.contains("Playing") ||
-                                dump.contains("Stop")
+                            // Watch the entry play in detail: capture the screen
+                            // 3 times during playback to see HOW it moves
+                            // (e.g. how the car runs, how the speed shows).
+                            val entryFrames = mutableListOf<String>()
+                            for (i in 0..2) {
+                                Thread.sleep(1500)
+                                entryFrames.add(svc.screenDump())
+                            }
+                            val playing = entryFrames.any {
+                                it.contains("Pause") || it.contains("Playing") || it.contains("Stop")
+                            }
                             report.append("  [entry: demo played for '${first.text}', playing indicator: $playing]\n")
+                            // What changed during the entry? (motion / speed)
+                            val frameDiffs = diffLines(entryFrames[0], entryFrames[2])
+                            if (frameDiffs.isNotEmpty()) {
+                                report.append("  [entry motion during playback:]\n")
+                                for (line in frameDiffs.take(8)) report.append("    $line\n")
+                            } else {
+                                report.append("  [entry motion during playback: no text change seen]\n")
+                            }
+                            // Speed shown? Look for speed/number text.
+                            val allEntryText = entryFrames.joinToString(" ")
+                            val speedShown = allEntryText.contains("km/h", ignoreCase = true) ||
+                                allEntryText.contains("speed", ignoreCase = true) ||
+                                Regex("\\d+\\s*(km|mph)").containsMatchIn(allEntryText)
+                            report.append("  [entry speed shown: $speedShown]\n")
+                            // How did it STOP? Wait for the entry to finish,
+                            // then see what the screen shows now.
+                            Thread.sleep(2000)
+                            val stoppedDump = svc.screenDump()
+                            val stopDiffs = diffLines(entryFrames[2], stoppedDump)
+                            if (stopDiffs.isNotEmpty()) {
+                                report.append("  [entry stop — what changed when it stopped:]\n")
+                                for (line in stopDiffs.take(8)) report.append("    $line\n")
+                            } else {
+                                report.append("  [entry stop: screen unchanged after playback ended]\n")
+                            }
                             changesObserved.add("entry: '${first.text}' demo played")
                             svc.goBack()
                             Thread.sleep(1200)
