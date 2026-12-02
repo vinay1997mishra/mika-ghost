@@ -343,6 +343,19 @@ object AutoAudit {
                 // button, logo and frame is sampled from it (100% audit
                 // needs colours, and Accessibility never gives them).
                 val shot = svc.takeScreenshotBitmap()
+                // This PAGE's own colours — 100% details: sample the corners
+                // + centre so the background (and any gradient) is recorded.
+                val dm = svc.resources.displayMetrics
+                val sw = dm.widthPixels
+                val sh = dm.heightPixels
+                val pageColours = listOf(
+                    "top-left" to sampleColor(shot, sw * 0.05f, sh * 0.05f),
+                    "top-right" to sampleColor(shot, sw * 0.95f, sh * 0.05f),
+                    "centre" to sampleColor(shot, sw * 0.5f, sh * 0.5f),
+                    "bottom-left" to sampleColor(shot, sw * 0.05f, sh * 0.95f),
+                    "bottom-right" to sampleColor(shot, sw * 0.95f, sh * 0.95f)
+                )
+                report.append("    [page colours: ${pageColours.joinToString(", ") { "${it.first} ${it.second}" }}]\n")
                 val items = clickables(svc)
                 for (c in items) {
                     report.append("  - ${c.text} [${c.place}] colour ${sampleColor(shot, c.x, c.y)}\n")
