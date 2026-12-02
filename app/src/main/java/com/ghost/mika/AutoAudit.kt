@@ -286,8 +286,23 @@ object AutoAudit {
             .firstOrNull() ?: "screen"
     }
     private fun screenHash(dump: String): Int {
+        // Hash the screen's STRUCTURE only (node class + bounds + flags),
+        // NOT its text. Live screens (Mine tab, rooms) constantly change
+        // their text — prize pool counts up, timers count down, chat
+        // scrolls — so a hash that includes text never matches twice and
+        // the crawler thinks it left the screen, presses back and stops
+        // tapping (v8: 0 taps on Mine, "waha tab nhi kar raha hai").
+        // Structure stays the same while the content changes, so this
+        // hash is stable on live screens.
         return dump.lines()
             .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { line ->
+                // Strip quoted text and (description), keep class + bounds + flags.
+                line.replace(Regex("\"[^\"]*\""), "")
+                    .replace(Regex("\\([^)]*\\)"), "")
+                    .trim()
+            }
             .filter { it.isNotEmpty() }
             .sorted()
             .hashCode()
