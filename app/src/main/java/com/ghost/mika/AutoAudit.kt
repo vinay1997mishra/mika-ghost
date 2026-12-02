@@ -144,6 +144,38 @@ object AutoAudit {
         return BLOCK.any { t.contains(it) }
     }
 
+    data class ScreenInfo(val type: String, val size: String, val position: String)
+
+    /** What kind of page this is: full page, bottom sheet, popup, half page —
+     *  with its size and where it opened. */
+    private fun screenInfo(svc: MikaAccessibilityService): ScreenInfo {
+        val dm = svc.resources.displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
+        val root = svc.currentRootPublic()
+        if (root == null) return ScreenInfo("unknown", "${sw}x$sh", "unknown")
+        val r = Rect()
+        root.getBoundsInScreen(r)
+        val w = r.width()
+        val h = r.height()
+        val wPct = w * 100 / sw
+        val hPct = h * 100 / sh
+        val type = when {
+            hPct >= 90 && wPct >= 90 -> "full page"
+            hPct in 40..89 && r.bottom >= sh - 10 -> "bottom sheet"
+            hPct < 60 && wPct < 90 -> "popup/dialog"
+            hPct in 40..89 -> "half page"
+            else -> "partial page"
+        }
+        val position = when {
+            r.top <= 10 && r.bottom >= sh - 10 -> "covers full screen"
+            r.bottom >= sh - 10 -> "bottom-anchored"
+            r.top <= 10 -> "top-anchored"
+            else -> "center (top ${r.top}, left ${r.left})"
+        }
+        return ScreenInfo(type, "${w}x$h ($wPct% x $hPct% of screen)", position)
+    }
+
     /** The title of a screen (first quoted text) — what the screen is. */
     private fun screenTitle(dump: String): String {
         return dump.lines()
@@ -215,13 +247,10 @@ object AutoAudit {
             if (firstHash in visited) return
             visited.add(firstHash)
             screens++
-            val title = firstDump.lines()
-                .mapNotNull { line ->
-                    Regex("\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
-                        ?.takeIf { it.length >= 2 }
-                }
-                .firstOrNull() ?: "screen $screens"
+            val title = screenTitle(firstDump)
+            val info = screenInfo(svc)
             report.append("=== SCREEN $screens (depth $depth): $title\n")
+            report.append("    [page: ${info.type} | size: ${info.size} | place: ${info.position}]\n")
 
             // Everything tried on THIS screen (across all scroll positions),
             // so a function is never tapped twice and nothing is missed.
