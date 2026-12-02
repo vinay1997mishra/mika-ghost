@@ -519,6 +519,21 @@ object AutoAudit {
                     pageDetails.add(d.lowercase())
                 }
                 var tappedAny = false
+                // LIVE CHANGES on this screen: whatever is happening on
+                // the screen right now — take two dumps a moment apart
+                // and record what changed (prize pool counting up, timer
+                // counting down, rooms updating, chat arriving, banner
+                // rotating). The audit must show WHAT is happening on a
+                // page and HOW it changes, not just the static content.
+                val beforeLive = svc.screenDump()
+                Thread.sleep(SETTLE_MS)
+                val afterLive = svc.screenDump()
+                val liveChanges = diffLines(beforeLive, afterLive)
+                if (liveChanges.isNotEmpty()) {
+                    report.append("    [live changes on this screen: ${liveChanges.take(5).joinToString("; ")}]\n")
+                } else {
+                    report.append("    [live changes on this screen: none in ${SETTLE_MS}ms]\n")
+                }
                 for (c in items) {
                     if (!running || steps >= maxSteps) break
                     val key = c.text.lowercase()
